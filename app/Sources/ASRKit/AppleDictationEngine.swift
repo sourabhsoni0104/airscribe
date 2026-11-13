@@ -112,7 +112,7 @@ enum SpeechContextPhrases {
                 .forEach(append)
 
             let words = payload.split { character in
-                !character.isLetter && !character.isNumber && character != "'" && character != "’" && character != "-"
+                !character.isLetter && !character.isNumber && character != "'" && character != "’" && character != "-" && character != "_"
             }
             for word in words {
                 let value = String(word)

@@ -2,6 +2,34 @@
 import Foundation
 import Qwen3ASR
 
+enum QwenLanguageHint {
+    // The pinned Swift backend interpolates this value directly into
+    // `language <NAME><asr_text>`; it does not convert ISO locale codes.
+    // Canonical names: QwenLM/Qwen3-ASR, qwen_asr/inference/utils.py.
+    private static let names = [
+        "zh": "Chinese", "en": "English", "yue": "Cantonese",
+        "ar": "Arabic", "de": "German", "fr": "French", "es": "Spanish",
+        "pt": "Portuguese", "id": "Indonesian", "it": "Italian", "ko": "Korean",
+        "ru": "Russian", "th": "Thai", "vi": "Vietnamese", "ja": "Japanese",
+        "tr": "Turkish", "hi": "Hindi", "ms": "Malay", "nl": "Dutch",
+        "sv": "Swedish", "da": "Danish", "fi": "Finnish", "pl": "Polish",
+        "cs": "Czech", "tl": "Filipino", "fil": "Filipino", "fa": "Persian",
+        "el": "Greek", "ro": "Romanian", "hu": "Hungarian", "mk": "Macedonian"
+    ]
+
+    static func canonicalName(for language: String?) -> String? {
+        guard let language else { return nil }
+        let value = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name = names.values.first(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+            return name
+        }
+        // Unknown/automatic languages should be detected, not forced using an
+        // invalid prefix. Whisper keeps receiving ISO codes on its own path.
+        let code = Locale(identifier: value).language.languageCode?.identifier
+        return code.flatMap { names[$0] }
+    }
+}
+
 @MainActor
 final class ASREngineRouter: TranscriptionEngine, @unchecked Sendable {
     let name = "AirScribe Models"
@@ -10,16 +38,23 @@ final class ASREngineRouter: TranscriptionEngine, @unchecked Sendable {
     private let languagePackManager: LanguagePackManager
     private let appleEngine = AppleDictationEngine()
     private let qwenRuntime: QwenASRRuntime
+    private let fastRuntime: QwenASRRuntime
 
     init(modelManager: ModelManager, languagePackManager: LanguagePackManager) {
         self.modelManager = modelManager
         self.languagePackManager = languagePackManager
-        qwenRuntime = QwenASRRuntime(modelDirectory: modelManager.modelDirectory)
+        qwenRuntime = QwenASRRuntime(modelDirectory: modelManager.modelDirectory, profile: modelManager.profile)
+        fastRuntime = QwenASRRuntime(modelDirectory: modelManager.directory(for: .fast), profile: .fast)
     }
 
     func warmUpIfAvailable() async {
-        guard modelManager.state == .installed else { return }
-        try? await qwenRuntime.prepare()
+        guard let runtime = availableRuntime(usesSpokenCode: false) else { return }
+        try? await runtime.prepare()
+    }
+
+    private func availableRuntime(usesSpokenCode: Bool) -> QwenASRRuntime? {
+        guard let profile = modelManager.availableProfile(forSpokenCode: usesSpokenCode) else { return nil }
+        return profile == modelManager.profile ? qwenRuntime : fastRuntime
     }
 
     func makeSession(
@@ -39,6 +74,7 @@ final class ASREngineRouter: TranscriptionEngine, @unchecked Sendable {
         locale: Locale,
         context: String?,
         preferExtendedLanguages: Bool = false,
+        usesSpokenCode: Bool = false,
         partialResult: @escaping @Sendable (String) -> Void
     ) async throws -> any TranscriptionSession {
         let automaticallyDetectLanguage = locale.identifier.lowercased() == "auto"
@@ -57,12 +93,12 @@ final class ASREngineRouter: TranscriptionEngine, @unchecked Sendable {
                 context: context,
                 partialResult: partialResult
             ) {
-                return HybridExtendedTranscriptionSession(apple: apple, extended: extended)
+                return HybridExtendedTranscriptionSession(apple: apple, extended: extended, usesSpokenCode: usesSpokenCode)
             }
             return extended
         }
 
-        guard modelManager.state == .installed else {
+        guard let runtime = availableRuntime(usesSpokenCode: usesSpokenCode) else {
             return try await appleEngine.makeSession(
                 locale: appleLocale,
                 context: context,
@@ -76,16 +112,16 @@ final class ASREngineRouter: TranscriptionEngine, @unchecked Sendable {
             partialResult: partialResult
         ) {
             let qwen = QwenTranscriptionSession(
-                runtime: qwenRuntime,
+                runtime: runtime,
                 requiredAudioFormat: apple.requiredAudioFormat,
                 language: modelLanguageCode,
                 context: context
             )
-            return HybridTranscriptionSession(apple: apple, qwen: qwen)
+            return HybridTranscriptionSession(apple: apple, qwen: qwen, usesSpokenCode: usesSpokenCode)
         }
 
         return QwenTranscriptionSession(
-            runtime: qwenRuntime,
+            runtime: runtime,
             language: modelLanguageCode,
             context: context
         )
@@ -143,10 +179,12 @@ private final class HybridExtendedTranscriptionSession: TranscriptionSession, @u
     let requiredAudioFormat: AVAudioFormat
     private let apple: any TranscriptionSession
     private let extended: ExtendedLanguageTranscriptionSession
+    private let usesSpokenCode: Bool
 
-    init(apple: any TranscriptionSession, extended: ExtendedLanguageTranscriptionSession) {
+    init(apple: any TranscriptionSession, extended: ExtendedLanguageTranscriptionSession, usesSpokenCode: Bool) {
         self.apple = apple
         self.extended = extended
+        self.usesSpokenCode = usesSpokenCode
         requiredAudioFormat = apple.requiredAudioFormat
     }
 
@@ -164,6 +202,7 @@ private final class HybridExtendedTranscriptionSession: TranscriptionSession, @u
             let result = try await extended.finish()
             let systemResult = try? await fallback
             guard !result.isEmpty else { throw AirScribeError.emptyTranscription }
+            if usesSpokenCode { return result }
             if let systemResult {
                 return PauseAwarePunctuation.apply(
                     to: result,
@@ -189,20 +228,23 @@ private final class HybridExtendedTranscriptionSession: TranscriptionSession, @u
 
 actor QwenASRRuntime {
     private let modelDirectory: URL
+    nonisolated let profile: SpeechModelProfile
     private var model: Qwen3ASRModel?
 
-    init(modelDirectory: URL) {
+    init(modelDirectory: URL, profile: SpeechModelProfile = .accurate) {
         self.modelDirectory = modelDirectory
+        self.profile = profile
     }
 
     func prepare() async throws {
         guard model == nil else { return }
         let directory = modelDirectory
+        let profile = profile
         try await Task.detached(priority: .utility) {
-            try ModelManager.validateInstallation(in: directory)
+            try ModelManager.validateInstallation(in: directory, profile: profile)
         }.value
         model = try await Qwen3ASRModel.fromPretrained(
-            modelId: ModelManager.modelID,
+            modelId: profile.modelID,
             cacheDir: modelDirectory,
             offlineMode: true
         )
@@ -219,7 +261,7 @@ actor QwenASRRuntime {
         return model.transcribe(
             audio: samples,
             sampleRate: sampleRate,
-            language: language,
+            language: QwenLanguageHint.canonicalName(for: language),
             context: context
         )
         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -227,7 +269,9 @@ actor QwenASRRuntime {
 }
 
 private final class QwenTranscriptionSession: TranscriptionSession, @unchecked Sendable {
-    let engineName = "AirScribe Models · On-device"
+    var engineName: String {
+        runtime.profile == .accurate ? "AirScribe Models · Qwen 1.7B" : "AirScribe Models · Qwen 0.6B"
+    }
     let requiredAudioFormat: AVAudioFormat
 
     private let runtime: QwenASRRuntime
@@ -295,10 +339,13 @@ private final class HybridTranscriptionSession: TranscriptionSession, @unchecked
 
     private let apple: any TranscriptionSession
     private let qwen: QwenTranscriptionSession
+    private let usesSpokenCode: Bool
 
-    init(apple: any TranscriptionSession, qwen: QwenTranscriptionSession) {
+    init(apple: any TranscriptionSession, qwen: QwenTranscriptionSession, usesSpokenCode: Bool) {
         self.apple = apple
         self.qwen = qwen
+        self.usesSpokenCode = usesSpokenCode
+        resolvedEngineName = qwen.engineName
         requiredAudioFormat = apple.requiredAudioFormat
     }
 
@@ -316,6 +363,7 @@ private final class HybridTranscriptionSession: TranscriptionSession, @unchecked
             let qwenResult = try await qwen.finish()
             let systemResult = try? await appleResult
             guard !qwenResult.isEmpty else { throw AirScribeError.emptyTranscription }
+            if usesSpokenCode { return qwenResult }
             let assistant = AssistantEngine()
             if let systemResult,
                assistant.invocation(in: systemResult) != nil,

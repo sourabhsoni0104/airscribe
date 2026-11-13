@@ -4,6 +4,59 @@ import XCTest
 
 @MainActor
 final class ModelManagerTests: XCTestCase {
+    func testAccuracyAndFastModelsUseSeparatePinnedSnapshots() {
+        XCTAssertNotEqual(SpeechModelProfile.accurate.directoryName, SpeechModelProfile.fast.directoryName)
+        XCTAssertNotEqual(SpeechModelProfile.accurate.modelID, SpeechModelProfile.fast.modelID)
+        for profile in [SpeechModelProfile.accurate, .fast] {
+            XCTAssertEqual(profile.revision.count, 40)
+            XCTAssertTrue(profile.revision.allSatisfy(\.isHexDigit))
+            XCTAssertEqual(Set(profile.manifest.map(\.path)).count, profile.manifest.count)
+            for file in profile.manifest {
+                XCTAssertEqual(file.sha256.count, 64)
+                XCTAssertTrue(file.sha256.allSatisfy(\.isHexDigit))
+                XCTAssertTrue(file.downloadURL(for: profile).absoluteString.contains(profile.revision))
+                XCTAssertTrue(file.downloadURL(for: profile).absoluteString.contains(profile.modelID))
+            }
+        }
+    }
+
+    func testUpgradeKeepsFastSnapshotUntilAccuracySnapshotIsComplete() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "AirScribeUpgrade-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Sparse files exercise marker/size-based discovery without downloading
+        // model weights. Runtime hash verification is tested separately below.
+        func snapshot(_ profile: SpeechModelProfile) throws {
+            let directory = root.appending(path: profile.directoryName)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var files: [String: [String: Any]] = [:]
+            for file in profile.manifest {
+                let url = directory.appending(path: file.path)
+                try Data().write(to: url)
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.truncate(atOffset: UInt64(file.size))
+                try handle.close()
+                files[file.path] = ["size": file.size, "sha256": file.sha256]
+            }
+            let marker: [String: Any] = ["modelID": profile.modelID, "revision": profile.revision,
+                "installedAt": "2026-07-24T00:00:00Z", "files": files]
+            try JSONSerialization.data(withJSONObject: marker)
+                .write(to: directory.appending(path: "installation.json"))
+        }
+        try snapshot(.fast)
+        let upgrading = ModelManager(modelsRoot: root)
+        XCTAssertEqual(upgrading.state, .idle)
+        XCTAssertEqual(upgrading.availableProfile, .fast)
+        try snapshot(.accurate)
+        let upgraded = ModelManager(modelsRoot: root)
+        XCTAssertEqual(upgraded.state, .installed)
+        XCTAssertEqual(upgraded.availableProfile, .accurate)
+        XCTAssertEqual(upgraded.availableProfile(forSpokenCode: false), .accurate)
+        XCTAssertEqual(upgraded.availableProfile(forSpokenCode: true), .fast)
+        // An incomplete upgrade must never displace the usable old snapshot.
+        try Data().write(to: upgraded.modelDirectory.appending(path: "model.safetensors"))
+        XCTAssertEqual(ModelManager(modelsRoot: root).availableProfile, .fast)
+    }
+
     func testDownloadStateExposesProgress() {
         let state = ModelInstallState.downloading(progress: 0.42, file: "model.safetensors")
         XCTAssertEqual(state.progress, 0.42)
@@ -13,7 +66,7 @@ final class ModelManagerTests: XCTestCase {
     func testCompletedLocalSnapshotIsRecognizedWithoutNetwork() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "AirScribeModelManagerTests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let modelDirectory = root.appending(path: "qwen3-asr-0.6b-mlx-4bit", directoryHint: .isDirectory)
+        let modelDirectory = root.appending(path: SpeechModelProfile.accurate.directoryName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -58,7 +111,7 @@ final class ModelManagerTests: XCTestCase {
     func testTruncatedLocalSnapshotIsRejected() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "AirScribeModelManagerTests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let modelDirectory = root.appending(path: "qwen3-asr-0.6b-mlx-4bit", directoryHint: .isDirectory)
+        let modelDirectory = root.appending(path: SpeechModelProfile.accurate.directoryName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -95,7 +148,7 @@ final class ModelManagerTests: XCTestCase {
     func testInstallationMarkerCannotRedefinePinnedHash() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "AirScribeModelManagerTests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let modelDirectory = root.appending(path: "qwen3-asr-0.6b-mlx-4bit", directoryHint: .isDirectory)
+        let modelDirectory = root.appending(path: SpeechModelProfile.accurate.directoryName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 

@@ -206,7 +206,7 @@ enum NotchLayout {
             // The visible black shape remains the exact physical notch size.
             return NSSize(width: physicalNotchWidth(on: screen), height: physicalNotchHeight(on: screen) + 16)
         case .peek:
-            return NSSize(width: 390, height: physicalNotchHeight(on: screen) + 88)
+            return NSSize(width: 510, height: physicalNotchHeight(on: screen) + 88)
         case .listening:
             let notchHeight = physicalNotchHeight(on: screen)
             return NSSize(width: 350, height: notchHeight + (hasTranscript ? 64 : 44))

@@ -402,9 +402,11 @@ struct BasicTextEnhancer: Sendable {
 
     private static let fillerRules: [(pattern: String, replacement: String)] = [
         (#"\b(?:um+|uh+|erm+|ah+)\b[,.]?\s*"#, ""),
-        (#"^\s*(?:you know|like|let['’]s say)[,.]?\s+"#, ""),
-        (#"(?<=,)\s*(?:you know|I mean|like|let['’]s say)[,.]?\s*"#, " "),
-        (#"\bwith\s+like\s+"#, "with ")
+        // These phrases also carry meaning ("you know the answer", "like the
+        // previous version"). Only remove a clearly delimited interjection.
+        (#"^\s*you know,\s+"#, ""),
+        (#"(?<=,)\s*you know,\s*"#, " "),
+        (#"\bwith\s+like\s+(?=(?:a|an|the|writing)\b)"#, "with ")
     ]
 
     func enhance(
@@ -414,8 +416,13 @@ struct BasicTextEnhancer: Sendable {
         learnedCorrections: [String: String] = [:],
         framesEmail: Bool = true
     ) -> String {
+        if mode == .code {
+            return CodeDictationFormatter().format(source, vocabulary: vocabulary)
+        }
         var text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return text }
+        let literals = DictationLiteralProtection(text)
+        text = literals.text
 
         // Resolve an explicit repair before removing discourse markers such as
         // “I mean”; otherwise both the mistaken and corrected word survive.
@@ -454,7 +461,7 @@ struct BasicTextEnhancer: Sendable {
                 .joined(separator: #"\s+"#)
             text = text.replacingOccurrences(
                 of: #"(?i)(?<![\p{L}\p{N}])"# + escaped + #"(?![\p{L}\p{N}])"#,
-                with: correction,
+                with: NSRegularExpression.escapedTemplate(for: correction),
                 options: .regularExpression
             )
         }
@@ -469,7 +476,7 @@ struct BasicTextEnhancer: Sendable {
                 let escaped = NSRegularExpression.escapedPattern(for: term)
                 text = text.replacingOccurrences(
                     of: "(?i)\\b\(escaped)\\b",
-                    with: term,
+                    with: NSRegularExpression.escapedTemplate(for: term),
                     options: .regularExpression
                 )
             }
@@ -485,13 +492,14 @@ struct BasicTextEnhancer: Sendable {
                     + NSRegularExpression.escapedPattern(for: tail)
                 text = text.replacingOccurrences(
                     of: #"(?i)\b"# + spaced + #"\b"#,
-                    with: term,
+                    with: NSRegularExpression.escapedTemplate(for: term),
                     options: .regularExpression
                 )
             }
         }
 
         text = resolveContextualHomophones(in: text)
+        text = literals.restoring(in: text)
         text = uppercaseFirstLetter(in: text)
         text = punctuateConversationalOpener(in: text)
 
@@ -541,17 +549,12 @@ struct BasicTextEnhancer: Sendable {
 
     private func resolveContextualHomophones(in source: String) -> String {
         let replacements: [(pattern: String, replacement: String)] = [
-            (#"\b(the|these|those|which|favorite|best|good|bad|new|old|right|wrong|other)\s+once\b"#, "$1 ones"),
+            (#"\b(the|these|those)\s+once\b(?=\s+on\s+the\s+(?:left|right)\b)"#, "$1 ones"),
             (#"\b(at|for)\s+ones\b"#, "$1 once"),
-            (#"\bones\s+(a|an|again|more|before|after|when|if|I|you|we|they|he|she|it)\b"#, "once $1"),
-            (#"\byour\s+(welcome|right|wrong|sure|going|doing|looking|trying|using)\b"#, "you're $1"),
-            (#"\byou['’]re\s+(name|email|message|phone|idea|work|app|computer|text|voice)\b"#, "your $1"),
+            (#"\bones\s+(a|an)\s+(day|week|month|year|hour|minute)\b"#, "once $1 $2"),
+            (#"\byour\s+(right|wrong)\s+about\b"#, "you're $1 about"),
             (#"\btheir\s+(is|are|was|were)\b"#, "there $1"),
-            (#"\bthere\s+(name|email|message|idea|team|work|app|computer|text|voice)\b"#, "their $1"),
-            (#"\bits\s+(a|an|not|very|really|going|been)\b"#, "it's $1"),
-            (#"\bit['’]s\s+(name|color|purpose|value|size|shape|way)\b"#, "its $1"),
-            (#"\bto\s+(many|much|late|early|fast|slow|long|short|often)\b"#, "too $1"),
-            (#"\btoo\s+(the|a|an|my|your|our|their|this|that)\b"#, "to $1"),
+            (#"\b(is|was|are|were)\s+to\s+(late|early|fast|slow|long|short)\b"#, "$1 too $2"),
             (#"\b(should|could|would|might|must)\s+of\b"#, "$1 have"),
         ]
         return replacements.reduce(source) { result, rule in
@@ -596,6 +599,8 @@ struct BasicTextEnhancer: Sendable {
         )
 
         let directReplacements: [(pattern: String, replacement: String)] = [
+            (#"\bnew\s+paragraph\b"#, "\n\n"),
+            (#"\bnew\s+line\b"#, "\n"),
             (#"\b(?:at\s+the\s+rate|at\s+rate|at)\s+(?:symbol|sign)\b"#, atMarker),
             (#"\b(?:dot|period)\s+symbol\b"#, dotMarker),
             (#"\b(?:hash|hashtag)\s+(?:symbol|sign)\b"#, hashMarker),
@@ -657,7 +662,7 @@ struct BasicTextEnhancer: Sendable {
     private func resolveSelfCorrections(in source: String) -> String {
         let explicitRepairRules: [(pattern: String, replacement: String)] = [
             (
-                #"\b([\p{L}\p{N}'’\-]+)\s*[,—-]?\s+(?:no\s*,?\s*wait|sorry\s*,?\s*(?:I\s+mean)?|I\s+mean|rather|correction)\s*[,—-]?\s+([\p{L}\p{N}'’\-]+)\b"#,
+                #"\b(?!(?:what|which|that|this|how)\b)([\p{L}\p{N}'’\-]+)\s*[,—-]?\s+(?:no\s*,?\s*wait|sorry\s*,?\s*I\s+mean|I\s+mean|correction)\s*[,—-]?\s+([\p{L}\p{N}'’\-]+)\b"#,
                 "$2"
             ),
             (

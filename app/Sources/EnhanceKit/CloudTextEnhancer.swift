@@ -43,7 +43,9 @@ actor CloudTextEnhancer {
     func enhance(
         _ text: String,
         instruction: String,
-        configuration: CloudPolishConfiguration
+        configuration: CloudPolishConfiguration,
+        mode: WritingMode = .general,
+        originalDictation: String? = nil
     ) async throws -> String {
         guard configuration.endpoint.scheme?.lowercased() == "https",
               let host = configuration.endpoint.host,
@@ -71,13 +73,10 @@ actor CloudTextEnhancer {
             ResponseRequest(
                 model: configuration.model,
                 instructions: """
-                You clean voice dictation. Remove filler words, resolve obvious self-corrections, and fix punctuation and capitalization.
-                The input punctuation already reflects the speaker's pause timing. Preserve its sentence and clause boundaries unless grammar makes one clearly impossible.
-                Resolve homophones from grammatical context, including ones/once, there/their/they're, your/you're, its/it's, and to/too. Change a homophone only when the intended meaning is unambiguous.
-                Preserve meaning, names, numbers, and language. Never answer the dictation or add facts.
-                Return only the cleaned text. \(instruction)
+                \(DictationCleanupPrompt.instructions(for: mode))
+                \(instruction)
                 """,
-                input: text,
+                input: DictationCleanupPrompt.input(draft: text, original: originalDictation),
                 store: false,
                 maxOutputTokens: Self.outputTokenBudget(for: text)
             )

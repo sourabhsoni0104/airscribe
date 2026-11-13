@@ -3,6 +3,18 @@ import XCTest
 
 @MainActor
 final class LanguageAndRecoveryTests: XCTestCase {
+    func testQwenUsesCanonicalLanguageNamesInsteadOfISOCodes() {
+        XCTAssertEqual(QwenLanguageHint.canonicalName(for: "en"), "English")
+        XCTAssertEqual(QwenLanguageHint.canonicalName(for: "en-IN"), "English")
+        XCTAssertEqual(QwenLanguageHint.canonicalName(for: "hi"), "Hindi")
+        XCTAssertEqual(QwenLanguageHint.canonicalName(for: "zh-Hant"), "Chinese")
+        XCTAssertEqual(QwenLanguageHint.canonicalName(for: "ENGLISH"), "English")
+        XCTAssertEqual(QwenLanguageHint.canonicalName(for: "fil"), "Filipino")
+        XCTAssertNil(QwenLanguageHint.canonicalName(for: "auto"))
+        XCTAssertNil(QwenLanguageHint.canonicalName(for: "unsupported"))
+        XCTAssertNil(QwenLanguageHint.canonicalName(for: nil))
+    }
+
     func testOutputLanguageModesRoundTrip() throws {
         let encoded = try JSONEncoder().encode(OutputLanguageMode.english)
         XCTAssertEqual(try JSONDecoder().decode(OutputLanguageMode.self, from: encoded), .english)

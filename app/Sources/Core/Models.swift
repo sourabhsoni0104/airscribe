@@ -5,6 +5,7 @@ enum WritingMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case chat = "Chat"
     case post = "Post"
     case general = "General"
+    case code = "Code"
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum WritingMode: String, Codable, CaseIterable, Identifiable, Sendable {
         case .chat: "bubble.left.and.bubble.right"
         case .post: "megaphone"
         case .general: "text.cursor"
+        case .code: "chevron.left.forwardslash.chevron.right"
         }
     }
 
@@ -26,7 +28,9 @@ enum WritingMode: String, Codable, CaseIterable, Identifiable, Sendable {
         case .post:
             "Write clear, engaging social-post prose. Preserve the meaning and do not add claims."
         case .general:
-            "Write clear general-purpose prose. Preserve meaning and do not add facts."
+            "Clean up dictation with minimal edits. Preserve the speaker's wording and tone; fix only disfluencies, punctuation, capitalization, and clear grammatical errors."
+        case .code:
+            "The user is dictating literal source code. Return only the intended code, without Markdown fences or explanations. Preserve identifiers, strings, operators, indentation, and case. Convert explicitly spoken symbols and identifier casing commands. Never turn code into prose, add a sentence-ending period, or invent additional logic. A literal escape means the next term is a word, not an operator."
         }
     }
 }

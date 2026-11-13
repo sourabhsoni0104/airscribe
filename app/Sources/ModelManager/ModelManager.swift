@@ -2,6 +2,39 @@ import AppKit
 import CryptoKit
 import Foundation
 
+enum SpeechModelProfile: Sendable {
+    case accurate
+    case fast
+
+    var modelID: String {
+        switch self {
+        case .accurate: ModelManager.modelID
+        case .fast: "aufklarer/Qwen3-ASR-0.6B-MLX-4bit"
+        }
+    }
+
+    var revision: String {
+        switch self {
+        case .accurate: ModelManager.modelRevision
+        case .fast: "bc441bd1e4295c1f42d9879f056049a925b6e013"
+        }
+    }
+
+    var directoryName: String {
+        switch self {
+        case .accurate: "qwen3-asr-1.7b-mlx-4bit"
+        case .fast: "qwen3-asr-0.6b-mlx-4bit"
+        }
+    }
+
+    var manifest: [ModelFile] {
+        switch self {
+        case .accurate: ModelManager.pinnedManifest
+        case .fast: ModelManager.fastPinnedManifest
+        }
+    }
+}
+
 enum ModelInstallState: Equatable {
     case idle
     case checking
@@ -33,14 +66,22 @@ enum ModelInstallState: Equatable {
 
 @MainActor
 final class ModelManager: ObservableObject {
-    nonisolated static let modelID = "aufklarer/Qwen3-ASR-0.6B-MLX-4bit"
-    nonisolated static let modelRevision = "bc441bd1e4295c1f42d9879f056049a925b6e013"
+    nonisolated static let modelID = "aufklarer/Qwen3-ASR-1.7B-MLX-4bit"
+    nonisolated static let modelRevision = "d4f9fa3bb45489219f0fcbec671c92d9c1a68fb6"
 
     @Published private(set) var state: ModelInstallState = .idle
 
     let modelDirectory: URL
+    let profile: SpeechModelProfile
 
     nonisolated static let pinnedManifest = [
+        ModelFile(path: "config.json", size: 560, sha256: "1928d5e62e90f1c0b085c655fce43ef74ace6731ebf79ec2229729c99a1cf732"),
+        ModelFile(path: "merges.txt", size: 1_671_853, sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+        ModelFile(path: "model.safetensors", size: 2_225_411_512, sha256: "6d3ded9f339df22308f57f3287b32940a7297c4ffc597debcfbeff41ca0ff8bd"),
+        ModelFile(path: "tokenizer_config.json", size: 12_487, sha256: "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
+        ModelFile(path: "vocab.json", size: 2_776_833, sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+    ]
+    nonisolated static let fastPinnedManifest = [
         ModelFile(path: "config.json", size: 7_187, sha256: "923618cf5ca452fda0253a6be5c1a17f94a2e4851d3b98beb45848565587bd72"),
         ModelFile(path: "merges.txt", size: 1_671_853, sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
         ModelFile(path: "model.safetensors", size: 708_236_945, sha256: "70c7e67e588062adce4f10796e47ad42ead51c6671eda61a0987eae38ca95ddf"),
@@ -58,23 +99,52 @@ final class ModelManager: ObservableObject {
     init(
         fileManager: FileManager = .default,
         modelsRoot: URL? = nil,
-        manifest: [ModelFile] = ModelManager.pinnedManifest
+        manifest: [ModelFile]? = nil,
+        profile: SpeechModelProfile = .accurate
     ) {
         self.fileManager = fileManager
-        self.manifest = manifest
+        self.profile = profile
+        self.manifest = manifest ?? profile.manifest
         let applicationSupport = ApplicationSupportLocation.root(fileManager)
         let root = modelsRoot ?? applicationSupport.appending(path: "AirScribe/models", directoryHint: .isDirectory)
         modelDirectory = root
-            .appending(path: "qwen3-asr-0.6b-mlx-4bit", directoryHint: .isDirectory)
+            .appending(path: profile.directoryName, directoryHint: .isDirectory)
 
         if Self.hasCompleteInstallation(
             in: modelDirectory,
             markerName: markerName,
-            manifest: manifest,
+            manifest: self.manifest,
+            profile: profile,
             fileManager: fileManager
         ) {
             state = .installed
         }
+    }
+
+    /// Keep an existing verified fast installation usable while the accuracy
+    /// upgrade downloads. The new snapshot never overwrites the old one.
+    var availableProfile: SpeechModelProfile? {
+        if state == .installed { return profile }
+        return profile == .accurate && hasFastInstallation ? .fast : nil
+    }
+
+    func availableProfile(forSpokenCode usesSpokenCode: Bool) -> SpeechModelProfile? {
+        // The current exact-code corpus favors 0.6B, while 1.7B wins on prose.
+        // Preserve the existing code engine instead of assuming size wins.
+        if usesSpokenCode, hasFastInstallation { return .fast }
+        return availableProfile
+    }
+
+    private var hasFastInstallation: Bool {
+        Self.hasCompleteInstallation(
+                in: directory(for: .fast), markerName: markerName,
+                manifest: SpeechModelProfile.fast.manifest, profile: .fast,
+                fileManager: fileManager
+        )
+    }
+
+    func directory(for profile: SpeechModelProfile) -> URL {
+        modelDirectory.deletingLastPathComponent().appending(path: profile.directoryName, directoryHint: .isDirectory)
     }
 
     func startAutomaticInstallation() {
@@ -179,7 +249,7 @@ final class ModelManager: ObservableObject {
             let resumeURL = modelDirectory.appending(path: ".\(file.path).resume")
             let completedBeforeDownload = completedSize
             let download = ResumableFileDownload(
-                request: URLRequest(url: file.downloadURL),
+                request: URLRequest(url: file.downloadURL(for: profile)),
                 destination: destination,
                 resumeDataURL: resumeURL
             ) { [weak self] fileProgress in
@@ -217,8 +287,8 @@ final class ModelManager: ObservableObject {
             (file.path, InstalledFile(size: file.size, sha256: file.sha256))
         })
         let marker = InstallationMarker(
-            modelID: Self.modelID,
-            revision: Self.modelRevision,
+            modelID: profile.modelID,
+            revision: profile.revision,
             installedAt: Date(),
             files: installedFiles
         )
@@ -281,13 +351,16 @@ final class ModelManager: ObservableObject {
 
     nonisolated static func validateInstallation(
         in directory: URL,
-        manifest: [ModelFile] = pinnedManifest,
+        manifest: [ModelFile]? = nil,
+        profile: SpeechModelProfile = .accurate,
         fileManager: FileManager = .default
     ) throws {
+        let manifest = manifest ?? profile.manifest
         guard hasCompleteInstallation(
             in: directory,
             markerName: "installation.json",
             manifest: manifest,
+            profile: profile,
             fileManager: fileManager
         ) else {
             throw ModelManagerError.incompleteInstallation
@@ -304,6 +377,7 @@ final class ModelManager: ObservableObject {
         in directory: URL,
         markerName: String,
         manifest: [ModelFile],
+        profile: SpeechModelProfile,
         fileManager: FileManager
     ) -> Bool {
         let markerURL = directory.appending(path: markerName)
@@ -311,8 +385,8 @@ final class ModelManager: ObservableObject {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let marker = try? decoder.decode(InstallationMarker.self, from: markerData),
-              marker.modelID == modelID,
-              marker.revision == modelRevision,
+              marker.modelID == profile.modelID,
+              marker.revision == profile.revision,
               marker.files.count == manifest.count else { return false }
 
         return manifest.allSatisfy { file in
@@ -333,9 +407,13 @@ struct ModelFile: Sendable, Equatable {
     let sha256: String
 
     var downloadURL: URL {
+        downloadURL(for: .accurate)
+    }
+
+    func downloadURL(for profile: SpeechModelProfile) -> URL {
         let escapedPath = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         return URL(
-            string: "https://huggingface.co/\(ModelManager.modelID)/resolve/\(ModelManager.modelRevision)/\(escapedPath)?download=true"
+            string: "https://huggingface.co/\(profile.modelID)/resolve/\(profile.revision)/\(escapedPath)?download=true"
         )!
     }
 }

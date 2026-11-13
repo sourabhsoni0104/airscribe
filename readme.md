@@ -23,7 +23,7 @@ No account, no subscription, no server. Speech recognition, text cleanup, transl
 
 A Mac with Apple silicon (M1 or later) running macOS 26 or newer. Intel Macs won't work.
 
-You'll want about 2 GB of free disk space for the speech model, plus another 2.5 GB if you later add the optional 100+ language pack. An internet connection is needed once, to fetch the model. After that, dictation works offline.
+You'll want about 3.3 GB of free disk space to install the speech model, plus another 2.5 GB if you later add the optional 100+ language pack. An internet connection is needed once, to fetch the model. After that, dictation works offline.
 
 Apple Intelligence is optional. If you have it turned on, AirScribe can use it for deeper rewriting, translation, and meeting summaries. Everything else works without it.
 
@@ -139,9 +139,9 @@ You'll be asked for two permissions. Onboarding walks you through both, and the 
 
 Screen Recording is only requested if you turn on screen-text context or record your Mac's audio during a meeting. Plain dictation never needs it.
 
-The speech model downloads on first launch. It's roughly 713 MB across six files, each pinned to an exact revision and checked against a SHA-256 hash before AirScribe will use it. If the download is interrupted it picks up where it left off, and you can pause it from the menu bar or from Settings.
+The Qwen3-ASR 1.7B speech model downloads on first launch. It's roughly 2.23 GB across five files, each pinned to an exact revision and checked against a SHA-256 hash before AirScribe will use it. If the download is interrupted it picks up where it left off, and you can pause it from the menu bar or from Settings. Existing installations keep using their smaller 0.6B model while the accuracy upgrade downloads; the new model has its own folder.
 
-While that's happening, dictation still works. AirScribe falls back to Apple's built-in speech recognition until its own model is ready.
+While that's happening, dictation still works. If no previous model is installed, AirScribe falls back to Apple's built-in speech recognition until its own model is ready.
 
 Later, if you want automatic language detection or you speak more than one language in a sentence (Hindi and English mixed together, say), install the 100+ language pack from Settings. It's about 1.64 GB.
 
@@ -159,10 +159,51 @@ Click the notch panel to pick a writing mode, or set up per-app rules and let Ai
 | Chat | Short and conversational. |
 | Post | Clear prose suitable for posting. |
 | General | Cleanup only, no rewriting. |
+| Code | Literal source code, spoken operators, identifier casing, strings, and indentation. |
 
 Start a sentence with "AirScribe" or "Hey AirScribe" to talk to the assistant instead of dictating. For example, "Hey AirScribe, make that more formal." Anything else gets typed out as-is, including ordinary sentences that happen to contain the word scribe.
 
 To record a meeting, use the menu bar or open `airscribe://meetings`.
+
+### Dictating literal code
+
+Choose **Code** from the mode picker or map your editor to Code in Settings.
+Code mode skips prose capitalization, automatic sentence punctuation, translation,
+and assistant invocation. It supports a deterministic command grammar offline;
+optional intelligent cleanup also receives the original spoken transcript.
+
+| Say | Inserted code |
+|---|---|
+| `let camel case item count equals five semicolon` | `let itemCount = 5;` |
+| `snake case retry count plus equals one semicolon` | `retry_count += 1;` |
+| `Array open angle bracket String close angle bracket` | `Array<String>` |
+| `message equals lowercase quote Hello World close quote semicolon` | `message = "hello world";` |
+| `literal plus equals five semicolon` | `plus = 5;` |
+| `spell capital h capital t capital t capital p end spelling` | `HTTP` |
+| `spell capital alpha papa india underscore victor two end spelling` | `Api_v2` |
+
+Use `new line`, `indent`, and `dedent` for layout. Identifier casing continues
+until the next symbol command or `end name`. `literal` keeps the next word as a
+word. Quoted strings keep filler words and symbol names; `lowercase quote` and
+`uppercase quote` give explicit control over string casing. Add established
+identifiers such as `userName` or `user_id` to Vocabulary. Opt-in editor context
+can also supply identifier spelling.
+
+Spelling accepts individual letters, phonetic alphabet words, and digits; use
+`capital` before a letter for uppercase. Mixed recognition such as `camel case
+item count = five semicolon` is supported. Quote commands accept `open double
+quote`, `double quotes`, and `close double quote` variants. Cleanup rejects
+changes to operators, numeric order, boolean values, and comments. The mode is
+fixed when recording starts, so switching apps cannot turn code into prose
+halfway through processing.
+
+Code mode is experimental. These commands work when recognized correctly, but
+speech can still lose short keywords, confuse names, or collapse word boundaries.
+The code speech benchmark deliberately retains failing stress cases. Do not
+interpret passing formatter tests as evidence of Wispr Flow-level recognition.
+When the earlier 0.6B model is installed, Code mode keeps using it: it currently
+scores better on exact code in the synthetic corpus, while the 1.7B upgrade
+scores better on prose. Otherwise Code uses the available model.
 
 ### When text can't be inserted
 
@@ -191,7 +232,7 @@ If you restart a phrase halfway through and leave an article stranded, as in "th
 
 If you dictate your own greeting or sign-off, that is left exactly as you said it, and only the missing half is added. No recipient name is ever invented, since AirScribe has no way of knowing it. When the register is unclear the casual wrapper is used, because "Hi" reads fine in a formal thread while "Dear Sir/Madam" on a quick note to a colleague does not. Turn the whole thing off under Settings, General, Email mode.
 
-If Apple Intelligence is available you can turn on a deeper rewriting pass, still on-device. You choose whether AirScribe inserts immediately and quietly replaces the text once polish finishes, or waits and inserts the finished version once.
+If Apple Intelligence is available you can turn on a deeper cleanup pass, still on-device. It works in every mode, including General, and cleans dictated questions without answering them. General mode requests minimal edits that preserve your wording. New installations wait and insert the finished text once; you can choose immediate insertion followed by a safe replacement instead. Existing insertion preferences are preserved.
 
 **Languages.** Dictate in whatever locale you pick, or use `auto` with the language pack installed. Output can stay in the original language, come out as Romanized Hindi, or be translated to English locally. Transliteration is deterministic and never turns into translation, so English words pass straight through.
 
@@ -206,7 +247,7 @@ It can also learn from your corrections: fix a misheard name once, in the same f
 - A shortening or a style tweak ("our" to "r" for a forum post) stays in the app you taught it in. Your habits on one site don't follow you into your email.
 - Everything learned is listed in Settings with the app it applies to, and you can delete entries one at a time. Nothing is hidden from you.
 
-**Modes and per-app rules.** Four modes, each with instructions you can edit and reset. Map apps to modes so Mail always uses Email and Slack always uses Chat.
+**Modes and per-app rules.** Five modes, each with instructions you can edit and reset. Map apps to modes so Mail uses Email, Slack uses Chat, and your editor uses Code.
 
 **Meetings.** Records your microphone and your Mac's own audio as two separate labelled tracks, with a live transcript as it goes. You get a timed transcript and a local summary covering overview, decisions, and action items. Long meetings are summarized in pieces and then merged, so nothing gets dropped for being too long. Export as TXT, Markdown, or SRT subtitles. Recording stops on its own after four hours, and won't start if the disk is nearly full. If your Mac's audio can't be captured, it records the microphone only and says so.
 
@@ -314,6 +355,44 @@ xcodebuild -project AirScribe.xcodeproj -scheme AirScribe \
 ```
 
 The model runtime test skips itself unless the downloaded model files are on the machine.
+
+For repeatable speech accuracy checks, generate a synthetic corpus with macOS
+voices, then run the runtime tests:
+
+```sh
+cd app
+python3 Scripts/make-accuracy-fixtures.py
+xcodebuild -project AirScribe.xcodeproj -scheme AirScribe \
+  -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO \
+  -only-testing:AirScribeTests/ModelRuntimeIntegrationTests test
+```
+
+The benchmark reads `/tmp/airscribe-accuracy/manifest.json` and reports word
+error rate and inference time. The default corpus has 28 samples from US and
+Indian English voices. Prose has a 5% word-error ceiling; ordinary code fixtures
+are checked for exact output, and harder code probes are reported separately.
+The current exact-code speech target is not yet met. The corpus covers technical
+terms, negation, questions, corrections, operators, and strings. You can supply real recordings and
+verbatim references in `fixtures`, or compare a downloaded model by adding
+`comparisonModels` entries with `id` and `directory`. All inference is offline;
+use pinned, checksum-verified model snapshots. Logs include transcripts.
+When Apple Intelligence is available, code cases also run through the same local
+cleanup and validation used by the app. Set `evaluatePolish` to `false` to measure
+recognition and formatting alone. Per-case transcripts, formatted code, polished
+code, timings, and polish errors are saved to
+`/tmp/airscribe-accuracy/results.json`, including when the accuracy target fails.
+Every compared model is held to the same ordinary-code target. A fixture can
+include `vocabulary` for explicitly supplied identifier spellings.
+
+On the initial 146-word synthetic corpus, the 0.6B model made two word errors
+and the 1.7B model made none. This small clean-audio check supports the upgrade
+but does not establish accuracy on human speech or parity with Wispr Flow.
+Cleanup tests separately check that valid phrases such as “your right hand”
+survive unchanged and that rewrites cannot silently change `5` into `15`.
+
+Language hints follow the canonical names in the
+[Qwen reference implementation](https://github.com/QwenLM/Qwen3-ASR/blob/main/qwen_asr/inference/utils.py),
+because the pinned Swift backend inserts the hint directly into the model prompt.
 
 An unsigned build you can run locally:
 

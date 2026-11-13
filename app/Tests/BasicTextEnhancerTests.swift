@@ -131,6 +131,61 @@ final class BasicTextEnhancerTests: XCTestCase {
         XCTAssertEqual(output, "I like local software.")
     }
 
+    func testPreservesMeaningfulDiscourseAndComparisons() {
+        for input in [
+            "I would rather stay home",
+            "I am sorry about the delay",
+            "Like the previous version, this works offline",
+            "Let's say we deploy on Friday",
+            "You know the answer",
+            "Work with like minded people",
+            "This is what I mean by accuracy"
+        ] {
+            XCTAssertEqual(enhancer.enhance(input, mode: .general), input + ".", input)
+        }
+    }
+
+    func testPreservesValidWordsThatResembleHomophoneErrors() {
+        for input in [
+            "Raise your right hand",
+            "Thank you for your welcome message",
+            "We sent it to many people",
+            "We look forward to more releases",
+            "The ones I bought are blue",
+            "The once popular app is gone",
+            "I think it's way too expensive",
+            "Keep its very first version"
+        ] {
+            XCTAssertEqual(enhancer.enhance(input, mode: .general), input + ".", input)
+        }
+    }
+
+    func testVocabularyAndCorrectionsAreLiteralReplacementText() {
+        XCTAssertEqual(
+            enhancer.enhance("Use price token", mode: .general, learnedCorrections: ["price token": "$1"]),
+            "Use $1."
+        )
+        XCTAssertEqual(
+            enhancer.enhance("Use dollar$1 now", mode: .general, vocabulary: ["Dollar$1"]),
+            "Use Dollar$1 now."
+        )
+    }
+
+    func testTalkingAboutSymbolsDoesNotInsertThem() {
+        for input in [
+            "A question mark means this is a question",
+            "Print the words question mark",
+            "The at symbol separates the user and domain",
+            "An exclamation mark is too strong",
+            "The word um should stay here"
+        ] {
+            XCTAssertEqual(enhancer.enhance(input, mode: .general), input + ".")
+        }
+        XCTAssertEqual(enhancer.enhance("Are you coming question mark", mode: .general), "Are you coming?")
+        XCTAssertEqual(enhancer.enhance("Write literal question mark here", mode: .general), "Write question mark here.")
+        XCTAssertEqual(enhancer.enhance("Keep `um plus question mark` unchanged", mode: .general), "Keep `um plus question mark` unchanged.")
+    }
+
     func testRemovesFumblesAndKeepsTheExplicitCorrection() {
         XCTAssertEqual(
             enhancer.enhance("the command is port, I mean put", mode: .general),

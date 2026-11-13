@@ -173,6 +173,7 @@ final class AppModel: ObservableObject {
     private let notchPanel = NotchPanelController()
 
     private var activeSession: (any TranscriptionSession)?
+    private var activeDictationMode: WritingMode?
     private var activeAudioURL: URL?
     private var dictationStartedAt: ContinuousClock.Instant?
     private var dictationStartupInFlight = false
@@ -278,7 +279,7 @@ final class AppModel: ObservableObject {
         cloudEndpoint = defaults.string(forKey: Keys.cloudEndpoint) ?? "https://api.openai.com/v1/responses"
         cloudModel = defaults.string(forKey: Keys.cloudModel) ?? ""
         cloudKeyConfigured = ((try? CloudAPIKeyStore().read()) ?? nil) != nil
-        waitForPolish = defaults.bool(forKey: Keys.waitForPolish)
+        waitForPolish = defaults.object(forKey: Keys.waitForPolish) as? Bool ?? true
         contextAwarenessEnabled = defaults.bool(forKey: Keys.contextAwarenessEnabled)
         clipboardContextEnabled = defaults.object(forKey: Keys.clipboardContextEnabled) as? Bool ?? true
         screenContextEnabled = defaults.bool(forKey: Keys.screenContextEnabled)
@@ -423,7 +424,11 @@ final class AppModel: ObservableObject {
     }
 
     func beginDictation() async {
-        guard activeSession == nil else { return }
+        guard activeSession == nil, phase != .processing, phase != .listening else { return }
+        // Per-app mode selection may change while capture or inference awaits.
+        // Keep this recording in the mode chosen when the hotkey was pressed.
+        let mode = selectedMode
+        activeDictationMode = mode
         cancelPendingCorrectionLearning()
         phase = .listening
         partialTranscript = ""
@@ -431,6 +436,7 @@ final class AppModel: ObservableObject {
         dictationStartedAt = .now
 
         guard await permissions.requestMicrophone() else {
+            activeDictationMode = nil
             hotkey.reset()
             dictationStartupInFlight = false
             pendingDictationEnd = false
@@ -454,11 +460,12 @@ final class AppModel: ObservableObject {
                 activeContext = .empty
                 lastContextSummary = "Context awareness is off"
             }
-            let vocabularyContext = transcriptionContext()
+            let vocabularyContext = transcriptionContext(mode: mode)
             let session = try await speechEngine.makeSession(
                 locale: locale,
                 context: vocabularyContext,
-                preferExtendedLanguages: preferExtendedLanguages
+                preferExtendedLanguages: preferExtendedLanguages,
+                usesSpokenCode: mode == .code
             ) { [weak self] value in
                 Task { @MainActor in self?.partialTranscript = value }
             }
@@ -479,6 +486,7 @@ final class AppModel: ObservableObject {
             microphone.stop()
             await createdSession?.cancel()
             activeSession = nil
+            activeDictationMode = nil
             removeActiveAudio()
             dictationStartupInFlight = false
             pendingDictationEnd = false
@@ -495,6 +503,8 @@ final class AppModel: ObservableObject {
             if phase == .listening { phase = .idle }
             return
         }
+        let mode = activeDictationMode ?? selectedMode
+        activeDictationMode = nil
         let audioRecordingError = microphone.stop()
         if audioRecordingError != nil {
             removeActiveAudio()
@@ -509,12 +519,11 @@ final class AppModel: ObservableObject {
                 throw AirScribeError.emptyTranscription
             }
 
-            let invocation = assistantEnabled
+            let invocation = assistantEnabled && mode != .code
                 ? assistantEngine.invocation(in: raw)
                 : nil
-            let isPlainQuestion = invocation == nil && assistantEngine.isLikelyQuestion(raw)
             let outputBase: String
-            if invocation != nil {
+            if invocation != nil || mode == .code {
                 outputBase = raw
             } else {
                 switch outputLanguageMode {
@@ -536,20 +545,22 @@ final class AppModel: ObservableObject {
             } else {
                 immediateText = basicEnhancer.enhance(
                     outputBase,
-                    mode: selectedMode,
-                    vocabulary: customVocabulary + contextualVocabularyTerms(),
+                    mode: mode,
+                    vocabulary: customVocabulary + contextualVocabularyTerms(mode: mode),
                     learnedCorrections: applicableLearnedCorrections(
                         forBundleIdentifier: lastExternalBundleIdentifier
                     ),
                     framesEmail: emailFramingEnabled
                 )
             }
-            let modeUsesGenerativePolish = selectedMode != .general
-            let emailPolishAvailable = selectedMode == .email
-                && ((useAppleIntelligence && foundationEnhancer.isAvailable) || cloudPolishEnabled)
-            let requiresPolishedInsertion = (waitForPolish && modeUsesGenerativePolish)
-                || invocation != nil
-                || emailPolishAvailable
+            let polishPolicy = DictationPolishPolicy(
+                mode: mode,
+                onDeviceAvailable: useAppleIntelligence && foundationEnhancer.isAvailable,
+                cloudEnabled: cloudPolishEnabled,
+                waitForPolish: waitForPolish,
+                isAssistantInvocation: invocation != nil
+            )
+            let requiresPolishedInsertion = polishPolicy.waitBeforeInsertion
             let initialInsertion: TextInserter.InsertionResult?
             if requiresPolishedInsertion {
                 initialInsertion = nil
@@ -561,13 +572,10 @@ final class AppModel: ObservableObject {
             }
             let insertionHandle = initialInsertion?.handle
             var copiedToClipboard = initialInsertion?.wasCopiedToClipboard ?? false
-            let polishIsWanted = invocation == nil
-                && modeUsesGenerativePolish
-                && (!isPlainQuestion || selectedMode == .email)
             var enhanced = immediateText
-            if polishIsWanted {
-                enhanced = await onDevicePolished(enhanced)
-                enhanced = await cloudPolished(enhanced)
+            if polishPolicy.shouldPolish {
+                enhanced = await onDevicePolished(enhanced, originalDictation: outputBase, mode: mode)
+                enhanced = await cloudPolished(enhanced, originalDictation: outputBase, mode: mode)
             }
 
             var insertedText = immediateText
@@ -602,7 +610,7 @@ final class AppModel: ObservableObject {
                 DictationRecord(
                     rawText: raw,
                     enhancedText: insertedText,
-                    mode: selectedMode,
+                    mode: mode,
                     localeIdentifier: localeIdentifier,
                     engine: engineName,
                     latencyMilliseconds: latency,
@@ -657,14 +665,15 @@ final class AppModel: ObservableObject {
 
     /// Applies Apple Intelligence polish, keeping the input when the model is
     /// unavailable, fails, or returns text that no longer represents the speech.
-    private func onDevicePolished(_ text: String) async -> String {
+    private func onDevicePolished(_ text: String, originalDictation: String, mode: WritingMode) async -> String {
         guard useAppleIntelligence, foundationEnhancer.isAvailable else { return text }
         guard let polished = try? await foundationEnhancer.enhance(
             text,
-            mode: selectedMode,
-            instruction: polishInstruction(for: selectedMode),
-            context: activeContext
-        ), PolishGuard.isPlausible(polished, polishOf: text) else { return text }
+            mode: mode,
+            instruction: polishInstruction(for: mode),
+            context: activeContext,
+            originalDictation: originalDictation
+        ), PolishGuard.isPlausible(polished, polishOf: text, mode: mode) else { return text }
         return polished
     }
 
@@ -673,7 +682,7 @@ final class AppModel: ObservableObject {
     /// A cloud outage, a truncated generation, or a result that dropped content
     /// must never block dictation: the error is surfaced in Settings and the
     /// on-device text is used instead.
-    private func cloudPolished(_ text: String) async -> String {
+    private func cloudPolished(_ text: String, originalDictation: String, mode: WritingMode) async -> String {
         guard cloudPolishEnabled else { return text }
         isUsingCloud = true
         defer { isUsingCloud = false }
@@ -683,15 +692,17 @@ final class AppModel: ObservableObject {
                   !apiKey.isEmpty else { throw CloudPolishError.missingKey }
             let polished = try await cloudEnhancer.enhance(
                 text,
-                instruction: polishInstruction(for: selectedMode),
+                instruction: polishInstruction(for: mode),
                 configuration: CloudPolishConfiguration(
                     endpoint: endpoint,
                     model: cloudModel,
                     apiKey: apiKey,
                     acknowledgedHost: acknowledgedCloudHost
-                )
+                ),
+                mode: mode,
+                originalDictation: originalDictation
             )
-            guard PolishGuard.isPlausible(polished, polishOf: text) else {
+            guard PolishGuard.isPlausible(polished, polishOf: text, mode: mode) else {
                 throw CloudPolishError.implausibleResult
             }
             lastCloudError = nil
@@ -706,6 +717,7 @@ final class AppModel: ObservableObject {
         microphone.stop()
         let session = activeSession
         activeSession = nil
+        activeDictationMode = nil
         await session?.cancel()
         removeActiveAudio()
         recovery.complete()
@@ -1040,7 +1052,7 @@ final class AppModel: ObservableObject {
         cloudModel = ""
         isUsingCloud = false
         lastCloudError = nil
-        waitForPolish = false
+        waitForPolish = true
         preferExtendedLanguages = false
         customVocabulary = []
         learnFromCorrections = true
@@ -1165,9 +1177,11 @@ final class AppModel: ObservableObject {
         selectedMode = mapping.mode
     }
 
-    private func transcriptionContext() -> String? {
+    private func transcriptionContext(mode: WritingMode) -> String? {
         var sections: [String] = []
-        if assistantEnabled {
+        if mode == .code {
+            sections.append(CodeDictationFormatter.recognitionContext)
+        } else if assistantEnabled {
             sections.append("The speaker may begin with ‘AirScribe’ or ‘Hey AirScribe’. Transcribe the brand as AirScribe (pronounced ‘air scribe’).")
         }
         if !customVocabulary.isEmpty {
@@ -1186,12 +1200,15 @@ final class AppModel: ObservableObject {
     /// path, so the list is capped well below what phrase extraction yields.
     static let maximumContextualVocabularyTerms = 24
 
-    private func contextualVocabularyTerms() -> [String] {
+    private func contextualVocabularyTerms(mode: WritingMode) -> [String] {
         guard !activeContext.isEmpty else { return [] }
         let candidates = SpeechContextPhrases.extract(from: activeContext.promptContext)
             .filter { phrase in
                 !phrase.contains(where: \.isWhitespace)
-                    && phrase.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" || $0 == "-" }
+                    && phrase.allSatisfy {
+                        $0.isLetter || $0 == "'" || $0 == "’" || $0 == "-"
+                            || (mode == .code && ($0.isNumber || $0 == "_"))
+                    }
             }
         return BasicTextEnhancer.deduplicated(
             candidates,

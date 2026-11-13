@@ -22,12 +22,14 @@ struct OnDeviceLanguageModel: Sendable {
     /// Returns `nil` when the model is unavailable, when it produces nothing, or
     /// when the OS predates Apple Intelligence. Throws only what the model itself
     /// throws, so callers can distinguish a real failure from absence.
-    func respond(instructions: String, to prompt: String) async throws -> String? {
+    func respond(instructions: String, to prompt: String, deterministic: Bool = false) async throws -> String? {
         guard #available(macOS 26, *) else { return nil }
         let model = SystemLanguageModel.default
         guard model.isAvailable else { return nil }
         let session = LanguageModelSession(model: model, instructions: instructions)
-        let response = try await session.respond(to: prompt)
+        let response = try await session.respond(
+            to: prompt, options: .init(sampling: deterministic ? .greedy : nil)
+        )
         let value = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
     }
