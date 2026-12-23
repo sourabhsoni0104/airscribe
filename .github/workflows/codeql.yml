@@ -21,6 +21,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # MLX compiles Metal shaders. Install the compiler before CodeQL starts tracing.
+      - name: Install the Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
       - uses: github/codeql-action/init@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
         with:
           languages: swift
