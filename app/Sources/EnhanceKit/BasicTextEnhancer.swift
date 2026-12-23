@@ -436,7 +436,11 @@ struct BasicTextEnhancer: Sendable {
             )
         }
 
+        // "the uh the review" only becomes a visible repeat once "uh" is gone.
+        text = Self.collapsingStutters(in: text)
+
         text = replaceSpokenSymbols(in: text)
+        text = joinSpokenAddresses(in: text)
         // Expand a standalone "u" only when it cannot be an initial or an
         // abbreviation component. A neighbouring period means "U.S." or "a. u.",
         // where "you" would corrupt the text.
@@ -750,8 +754,27 @@ struct BasicTextEnhancer: Sendable {
         return CorrectionLearner.commonWords.contains(normalizedHeard)
     }
 
+    /// "hello@example dot com" and "example dot com" are addresses. "The dot com
+    /// years" is not, so a bare name needs a well-known ending and a real name.
+    private func joinSpokenAddresses(in source: String) -> String {
+        guard source.range(of: " dot ", options: .caseInsensitive) != nil else { return source }
+        let rules = [
+            #"(@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)*)\s+dot\s+(\p{L}{2,})\b"#,
+            #"\b(?!(?:a|an|the|this|that|of|or|and|in|say|says|said|type|word|words|write|old|early|late|first|every)\b)([\p{L}\p{N}\-]+)\s+dot\s+(com|org|net|io|edu|gov|dev|app|ai)\b"#
+        ]
+        // Twice, for endings such as "dot co dot in".
+        return (rules + rules).reduce(source) { text, rule in
+            text.replacingOccurrences(of: rule, with: "$1.$2", options: [.regularExpression, .caseInsensitive])
+        }
+    }
+
     private func punctuateConversationalOpener(in source: String) -> String {
         source.replacingOccurrences(
+            of: #"^(Quick question)\s+(?=(?:can|could|would|will|do|does|did|is|are|should|what|when|where|who|why|how)\b)"#,
+            with: "$1, ",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        .replacingOccurrences(
             of: #"^(Hey|Hi|Hello)\s+(?=(?:can|could|would|will|do|does|is|are)\b)"#,
             with: "$1, ",
             options: [.regularExpression, .caseInsensitive]
@@ -815,6 +838,13 @@ struct BasicTextEnhancer: Sendable {
             greetings.contains($0) ? openingWords.dropFirst().first : $0
         } ?? ""
         if Self.interrogativeOpeners.contains(opener) { return true }
+        // "So can we move the review" asks something. "So do I" and "and when it
+        // rains" do not, so only a request verb followed by its subject counts.
+        let leadIns: Set<String> = ["so", "and", "but", "ok", "okay", "also", "well"]
+        let requests: Set<String> = ["can", "could", "would", "will", "should"]
+        let subjects: Set<String> = ["i", "we", "you", "they", "he", "she", "it", "someone", "somebody", "anyone"]
+        if openingWords.count >= 5, leadIns.contains(openingWords[0]),
+           requests.contains(openingWords[1]), subjects.contains(openingWords[2]) { return true }
 
         guard clauses.count > 1 else { return false }
         let finalWords = words(clauses[clauses.count - 1])

@@ -15,7 +15,11 @@ struct DictationLiteralProtection {
             .map(NSRegularExpression.escapedPattern).joined(separator: "|")
         let literalTerms = phrases + "|um|uh|erm"
         protect(pattern: #"(?i)\bliteral\s+("# + literalTerms + #")\b"#, valueGroup: 1)
-        protect(pattern: #"(?i)\b(?:word|words|phrase|term|text|string|say|said|write|type|print|a|an|the)\s+(?:"# + literalTerms + #")\b"#)
+        protect(pattern: #"(?i)\b(?:word|words|phrase|term|text|string|say|said|write|type|print|a|an|the)\s+(?:"# + phrases + #")\b"#)
+        // "Delete the word um" names the sound. "The um factory" and "he said um
+        // we should" are ordinary hesitation, unless the sentence ends there.
+        protect(pattern: #"(?i)\b(?:word|words|phrase|term|text|string|say|write|type|print)\s+(?:um|uh|erm)\b"#)
+        protect(pattern: #"(?i)\b(?:said|a|an|the)\s+(?:um|uh|erm)\b(?=\s*[.!?]?\s*$)"#)
         protect(pattern: #"(?i)\b(?:"# + phrases + #")\b(?=\s+(?:is|isn't|means|refers|sounds|represents|should|can|was|works)\b)"#)
     }
 

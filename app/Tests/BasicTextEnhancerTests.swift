@@ -26,6 +26,45 @@ final class BasicTextEnhancerTests: XCTestCase {
         )
     }
 
+    func testARepeatAroundAFillerIsCollapsed() {
+        XCTAssertEqual(
+            enhancer.enhance("um so can we move the uh the review to Thursday I mean Friday afternoon", mode: .general),
+            "So can we move the review to Friday afternoon?"
+        )
+        XCTAssertEqual(enhancer.enhance("he had uh had enough", mode: .general), "He had had enough.")
+    }
+
+    func testHesitationAfterCommonWordsIsRemovedUnlessItIsNamed() {
+        XCTAssertEqual(enhancer.enhance("ask the um factory for a uh sample", mode: .general), "Ask the factory for a sample.")
+        XCTAssertEqual(enhancer.enhance("she told me the uh price", mode: .general), "She told me the price.")
+        XCTAssertEqual(enhancer.enhance("delete the word um from the title", mode: .general), "Delete the word um from the title.")
+        XCTAssertEqual(enhancer.enhance("please remove the um", mode: .general), "Please remove the um.")
+    }
+
+    func testSpokenAddressesAreJoined() {
+        XCTAssertEqual(
+            enhancer.enhance("write to hello at symbol example dot com", mode: .general), "Write to hello@example.com."
+        )
+        XCTAssertEqual(
+            enhancer.enhance("write to hello at symbol example dot co dot in", mode: .general), "Write to hello@example.co.in."
+        )
+        XCTAssertEqual(enhancer.enhance("it is on example dot org now", mode: .general), "It is on example.org now.")
+        for unchanged in ["The dot com years were wild", "Put a dot in the middle", "Connect the first dot to the next"] {
+            XCTAssertEqual(enhancer.enhance(unchanged, mode: .general), unchanged + ".")
+        }
+    }
+
+    func testQuestionsAfterALeadInWordGetAQuestionMark() {
+        XCTAssertEqual(enhancer.enhance("but could you send it again today", mode: .general), "But could you send it again today?")
+        XCTAssertEqual(
+            enhancer.enhance("quick question can we meet today", mode: .email, framesEmail: false),
+            "Quick question, can we meet today?"
+        )
+        for statement in ["So do I", "And when it rains we stay inside", "So will the others when they arrive", "But can openers are useful in a kitchen"] {
+            XCTAssertEqual(enhancer.enhance(statement, mode: .general), statement + ".")
+        }
+    }
+
     func testShortChatQuestionEndsWithQuestionMark() {
         XCTAssertEqual(enhancer.enhance("can you help", mode: .chat), "Can you help?")
         XCTAssertEqual(enhancer.enhance("are we still on", mode: .chat), "Are we still on?")
