@@ -18,6 +18,16 @@ enum DictationHotkey: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Plain name for sentences such as "Hold Control and talk".
+    var keyName: String {
+        switch self {
+        case .control: "Control"
+        case .option: "Option"
+        case .command: "Command"
+        case .function: "Fn"
+        }
+    }
+
     fileprivate var keyCodes: Set<Int64> {
         switch self {
         case .control: [59, 62]
@@ -75,6 +85,9 @@ private func controlHotkeyEventTapCallback(
 final class ControlHotkeyMonitor: NSObject {
     var onBegin: (() -> Void)?
     var onEnd: (() -> Void)?
+    /// Escape was pressed, or the held key turned out to be part of a shortcut
+    /// such as Control-C, so this was never meant as dictation.
+    var onCancel: (() -> Void)?
     var selectedHotkey: DictationHotkey = .control
 
     private var globalMonitor: Any?
@@ -84,6 +97,7 @@ final class ControlHotkeyMonitor: NSObject {
     private var controlPollingTimer: Timer?
     private var state = ControlHotkeyStateMachine()
     private var pendingEndTask: Task<Void, Never>?
+    private var keyMonitors: [Any] = []
 
     func start() throws {
         guard globalMonitor == nil,
@@ -153,12 +167,39 @@ final class ControlHotkeyMonitor: NSObject {
         controlPollingTimer = nil
         state = ControlHotkeyStateMachine()
         pendingEndTask = nil
+        stopWatchingKeys()
     }
 
     func reset() {
         pendingEndTask?.cancel()
-        state = ControlHotkeyStateMachine()
+        state.finish()
         pendingEndTask = nil
+        stopWatchingKeys()
+    }
+
+    /// Watches ordinary keys only while a dictation is being recorded, so
+    /// AirScribe never observes typing at any other time.
+    private func watchKeys() {
+        guard keyMonitors.isEmpty else { return }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            let keyCode = event.keyCode
+            Task { @MainActor [weak self] in self?.handleKeyDown(keyCode) }
+        }) { keyMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.handleKeyDown(event.keyCode) }
+            return event
+        }) { keyMonitors.append(local) }
+    }
+
+    private func stopWatchingKeys() {
+        keyMonitors.forEach(NSEvent.removeMonitor)
+        keyMonitors = []
+    }
+
+    func handleKeyDown(_ keyCode: UInt16) {
+        guard state.shouldCancel(onKeyCode: keyCode) else { return }
+        reset()
+        onCancel?()
     }
 
     private func handle(_ event: NSEvent) {
@@ -195,9 +236,11 @@ final class ControlHotkeyMonitor: NSObject {
         switch action {
         case .begin:
             pendingEndTask?.cancel()
+            watchKeys()
             onBegin?()
         case .end:
             pendingEndTask?.cancel()
+            stopWatchingKeys()
             onEnd?()
         case .latch:
             pendingEndTask?.cancel()
@@ -214,6 +257,7 @@ final class ControlHotkeyMonitor: NSObject {
             guard !Task.isCancelled else { return }
             self.pendingEndTask = nil
             guard self.state.finishListeningIfPendingEndStillValid() else { return }
+            self.stopWatchingKeys()
             self.onEnd?()
         }
     }
@@ -257,6 +301,20 @@ struct ControlHotkeyStateMachine {
             }
         }
         return nil
+    }
+
+    static let escapeKeyCode: UInt16 = 53
+
+    func shouldCancel(onKeyCode keyCode: UInt16) -> Bool {
+        guard dictationIsActive else { return false }
+        return keyCode == Self.escapeKeyCode || (controlIsDown && !latched)
+    }
+
+    /// Ends the dictation but remembers a key that is still held, so its
+    /// release is not mistaken for a new press.
+    mutating func finish() {
+        dictationIsActive = false
+        latched = false
     }
 
     mutating func finishListeningIfPendingEndStillValid() -> Bool {

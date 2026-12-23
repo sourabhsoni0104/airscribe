@@ -209,6 +209,20 @@ struct TextInserter: Sendable {
         return .copiedToClipboard
     }
 
+    /// The text selected in the focused field, or nil when nothing is selected
+    /// or the field might be secure.
+    @MainActor
+    func selectedText() -> String? {
+        guard AXIsProcessTrusted(),
+              let element = focusedElement(),
+              hasReadableRole(element),
+              !SecureInputGuard.isSecure(element),
+              isEditableTextElement(element),
+              let text = stringAttribute(kAXSelectedTextAttribute, of: element),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
     @MainActor
     func copyToClipboard(_ text: String) throws {
         guard Self.write(text, to: .general) else {

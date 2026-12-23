@@ -4,7 +4,6 @@ import SwiftUI
 struct MenuContentView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var permissions: PermissionManager
-    @Environment(\.openSettings) private var openSettings
 
     init(model: AppModel) {
         self.model = model
@@ -21,7 +20,15 @@ struct MenuContentView: View {
                 }
             }
 
-            Section("Enhancement mode") {
+            Section {
+                Button("Open AirScribe") { model.showMainWindow() }
+                Picker("Language", selection: $model.localeIdentifier) {
+                    ForEach(SpokenLanguage.choices(including: model.localeIdentifier)) { Text($0.name).tag($0.id) }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section("Writing mode") {
                 ForEach(WritingMode.allCases) { mode in
                     Button {
                         model.chooseMode(mode)
@@ -36,7 +43,7 @@ struct MenuContentView: View {
             }
 
             Section {
-                Button("Test dictation now") {
+                Button("Start dictation") {
                     Task { await model.beginDictation() }
                 }
                 .disabled(model.phase == .listening || model.phase == .processing)
@@ -47,15 +54,18 @@ struct MenuContentView: View {
                     }
                 }
 
-                Button {
-                    model.selectedSettingsSection = .history
-                    openSettings()
-                } label: {
-                    Label(
-                        "Dictation history (\(model.history.records.count))…",
-                        systemImage: "clock.arrow.circlepath"
-                    )
+                if let latest = model.history.records.first, !latest.enhancedText.isEmpty {
+                    Button("Type last dictation again") {
+                        // Wait for the menu to close and focus to return to the app.
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(250))
+                            await model.insertLastDictation()
+                        }
+                    }
+                    Button("Copy last dictation") { model.copyToClipboard(latest.enhancedText) }
                 }
+                Button("History…") { model.showMainWindow(.history) }
+                Button("Transcribe a file…") { model.showMainWindow(.files) }
             }
 
             Section("Meetings") {

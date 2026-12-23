@@ -86,6 +86,13 @@ struct DictationRecord: Identifiable, Codable, Sendable {
     let engine: String
     let latencyMilliseconds: Int
     let audioPath: String?
+    /// Length of the recording. Missing on records from before 1.1.
+    let audioSeconds: Double?
+    /// The app the text was dictated into.
+    let applicationName: String?
+    /// Why the words did not reach the app, if they did not. The recording is
+    /// kept so it can be transcribed again.
+    let failure: String?
 
     init(
         id: UUID = UUID(),
@@ -96,7 +103,10 @@ struct DictationRecord: Identifiable, Codable, Sendable {
         localeIdentifier: String,
         engine: String,
         latencyMilliseconds: Int,
-        audioPath: String? = nil
+        audioPath: String? = nil,
+        audioSeconds: Double? = nil,
+        applicationName: String? = nil,
+        failure: String? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -107,6 +117,28 @@ struct DictationRecord: Identifiable, Codable, Sendable {
         self.engine = engine
         self.latencyMilliseconds = latencyMilliseconds
         self.audioPath = audioPath
+        self.audioSeconds = audioSeconds
+        self.applicationName = applicationName
+        self.failure = failure
+    }
+}
+
+/// How long microphone recordings are kept. Transcripts are not affected.
+enum RecordingRetention: Int, CaseIterable, Identifiable, Sendable {
+    case forever = 0
+    case month = 30
+    case week = 7
+    case day = 1
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .forever: "Keep recordings"
+        case .month: "Delete after 30 days"
+        case .week: "Delete after 7 days"
+        case .day: "Delete after 1 day"
+        }
     }
 }
 

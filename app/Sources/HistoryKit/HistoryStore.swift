@@ -76,6 +76,35 @@ final class HistoryStore: ObservableObject {
         }
     }
 
+    /// Replaces a record in place, for example after transcribing it again.
+    func update(_ record: DictationRecord) throws {
+        guard loadFailure == nil else { throw HistoryStoreError.unavailableUntilRecovery }
+        guard let index = records.firstIndex(where: { $0.id == record.id }) else { return }
+        let previous = records[index]
+        records[index] = record
+        do {
+            try save()
+            lastError = nil
+        } catch {
+            records[index] = previous
+            lastError = "Dictation history could not be saved: \(error.localizedDescription)"
+            throw error
+        }
+    }
+
+    /// Removes recordings older than the limit and keeps their transcripts.
+    /// A dictation that failed keeps its audio, because that is all there is of it.
+    func removeAudio(olderThan date: Date) {
+        for record in records where record.createdAt < date && record.failure == nil {
+            do {
+                try deleteAudio(for: record)
+            } catch {
+                lastError = "An old recording could not be removed: \(error.localizedDescription)"
+                return
+            }
+        }
+    }
+
     func delete(_ record: DictationRecord) {
         do {
             try deleteAudio(for: record)
@@ -138,6 +167,7 @@ final class HistoryStore: ObservableObject {
         return records.filter {
             $0.enhancedText.localizedCaseInsensitiveContains(query)
                 || $0.rawText.localizedCaseInsensitiveContains(query)
+                || $0.applicationName?.localizedCaseInsensitiveContains(query) == true
         }
     }
 

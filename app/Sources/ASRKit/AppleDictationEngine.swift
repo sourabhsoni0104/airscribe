@@ -11,6 +11,17 @@ struct AppleDictationEngine: TranscriptionEngine {
         context: String?,
         partialResult: @escaping @Sendable (String) -> Void
     ) async throws -> any TranscriptionSession {
+        try await makeSession(locale: locale, context: context, punctuates: false, partialResult: partialResult)
+    }
+
+    /// `punctuates` keeps the system's own punctuation. That suits recordings of
+    /// ordinary speech, where nobody is dictating "full stop" as a command.
+    func makeSession(
+        locale: Locale,
+        context: String?,
+        punctuates: Bool,
+        partialResult: @escaping @Sendable (String) -> Void
+    ) async throws -> any TranscriptionSession {
         guard let supportedLocale = await DictationTranscriber.supportedLocale(equivalentTo: locale) else {
             throw AirScribeError.unsupportedLocale(locale.identifier)
         }
@@ -20,7 +31,11 @@ struct AppleDictationEngine: TranscriptionEngine {
         // command ("send it full stop") from discussion of the term ("the
         // words full stop"). Apple's punctuation option otherwise destroys
         // that distinction before the transcript reaches our context logic.
-        preset.transcriptionOptions.remove(.punctuation)
+        if punctuates {
+            preset.transcriptionOptions.insert(.punctuation)
+        } else {
+            preset.transcriptionOptions.remove(.punctuation)
+        }
         preset.attributeOptions.insert(.audioTimeRange)
         let transcriber = DictationTranscriber(locale: supportedLocale, preset: preset)
         let modules: [any SpeechModule] = [transcriber]
@@ -47,6 +62,7 @@ struct AppleDictationEngine: TranscriptionEngine {
             analyzer: analyzer,
             transcriber: transcriber,
             requiredAudioFormat: format,
+            punctuates: punctuates,
             partialResult: partialResult
         )
     }
@@ -131,6 +147,7 @@ final class AppleDictationSession: TranscriptionSession, @unchecked Sendable {
     let requiredAudioFormat: AVAudioFormat
 
     private let analyzer: SpeechAnalyzer
+    private let punctuates: Bool
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
     private let analysisTask: Task<Void, Error>
     private let resultTask: Task<(text: String, timings: [TranscribedWordTiming]), Error>
@@ -154,12 +171,16 @@ final class AppleDictationSession: TranscriptionSession, @unchecked Sendable {
         analyzer: SpeechAnalyzer,
         transcriber: DictationTranscriber,
         requiredAudioFormat: AVAudioFormat,
+        punctuates: Bool = false,
         partialResult: @escaping @Sendable (String) -> Void
     ) {
         self.analyzer = analyzer
+        self.punctuates = punctuates
         self.requiredAudioFormat = requiredAudioFormat
 
-        let pair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(80))
+        // Every buffer is speech. A bounded queue discarded the opening words
+        // whenever the analyzer took longer than about 1.7 s to start.
+        let pair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .unbounded)
         continuation = pair.continuation
 
         analysisTask = Task {
@@ -206,6 +227,7 @@ final class AppleDictationSession: TranscriptionSession, @unchecked Sendable {
         let result = try await resultTask.value
         stateLock.withLock { completedWordTimings = result.timings }
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if punctuates { return text }
         return PauseAwarePunctuation.apply(
             to: text,
             using: text,

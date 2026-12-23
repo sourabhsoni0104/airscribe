@@ -21,7 +21,6 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var partialTranscript = ""
-    @Published var audioLevel: Float = 0
     @Published var localeIdentifier: String {
         didSet { defaults.set(localeIdentifier, forKey: Keys.locale) }
     }
@@ -79,6 +78,22 @@ final class AppModel: ObservableObject {
     @Published var appModeMappings: [AppModeMapping] {
         didSet { persist(appModeMappings, key: Keys.appModeMappings) }
     }
+    /// Phrases that expand into saved text. Stored with the other dictation content.
+    @Published var snippets: [Snippet] {
+        didSet { sensitivePreferences.setValue(snippets, forKey: Keys.snippets) }
+    }
+    @Published var soundsEnabled: Bool {
+        didSet { defaults.set(soundsEnabled, forKey: Keys.soundsEnabled) }
+    }
+    @Published var recordingRetention: RecordingRetention {
+        didSet {
+            defaults.set(recordingRetention.rawValue, forKey: Keys.recordingRetention)
+            removeExpiredRecordings()
+        }
+    }
+    /// History entries being transcribed again.
+    @Published private(set) var retranscribing: Set<UUID> = []
+    @Published var dictationBegan: Date?
     @Published private(set) var lastExternalApplicationName = ""
     @Published private(set) var lastExternalBundleIdentifier = ""
     @Published var cloudPolishEnabled: Bool {
@@ -144,6 +159,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var dataDeletionError: String?
 
     let history = HistoryStore()
+    let meter = AudioMeter()
+    lazy var fileTranscriber = FileTranscriber(engine: speechEngine)
     let permissions = PermissionManager()
     let modelManager = ModelManager()
     let languagePackManager = LanguagePackManager()
@@ -178,6 +195,7 @@ final class AppModel: ObservableObject {
     private var dictationStartedAt: ContinuousClock.Instant?
     private var dictationStartupInFlight = false
     private var pendingDictationEnd = false
+    private var startupCancelled = false
     private var didStart = false
     private var modelStateObservation: AnyCancellable?
     private var applicationObservation: AnyCancellable?
@@ -216,6 +234,9 @@ final class AppModel: ObservableObject {
         static let acknowledgedCloudHost = "acknowledgedCloudHost"
         static let clipboardFallbackEnabled = "clipboardFallbackEnabled"
         static let emailFramingEnabled = "emailFramingEnabled"
+        static let snippets = "snippets"
+        static let soundsEnabled = "soundsEnabled"
+        static let recordingRetention = "recordingRetention"
 
         /// Every key this app writes to its defaults domain.
         ///
@@ -230,7 +251,8 @@ final class AppModel: ObservableObject {
             automaticModeSelection, appModeMappings, cloudPolishEnabled, cloudEndpoint,
             cloudModel, waitForPolish, contextAwarenessEnabled, clipboardContextEnabled,
             screenContextEnabled, assistantEnabled, excludedContextApps,
-            acknowledgedCloudHost, clipboardFallbackEnabled, emailFramingEnabled
+            acknowledgedCloudHost, clipboardFallbackEnabled, emailFramingEnabled,
+            snippets, soundsEnabled, recordingRetention
         ]
     }
 
@@ -288,6 +310,9 @@ final class AppModel: ObservableObject {
         acknowledgedCloudHost = defaults.string(forKey: Keys.acknowledgedCloudHost) ?? ""
         clipboardFallbackEnabled = defaults.object(forKey: Keys.clipboardFallbackEnabled) as? Bool ?? true
         emailFramingEnabled = defaults.object(forKey: Keys.emailFramingEnabled) as? Bool ?? true
+        snippets = sensitivePreferences.value([Snippet].self, forKey: Keys.snippets) ?? []
+        soundsEnabled = defaults.bool(forKey: Keys.soundsEnabled)
+        recordingRetention = RecordingRetention(rawValue: defaults.integer(forKey: Keys.recordingRetention)) ?? .forever
 
         hotkey.selectedHotkey = dictationHotkey
         hotkey.onBegin = { [weak self] in
@@ -295,6 +320,9 @@ final class AppModel: ObservableObject {
         }
         hotkey.onEnd = { [weak self] in
             self?.requestHotkeyDictationEnd()
+        }
+        hotkey.onCancel = { [weak self] in
+            self?.requestHotkeyDictationCancel()
         }
     }
 
@@ -314,6 +342,7 @@ final class AppModel: ObservableObject {
                     }
                 }
             }
+        removeExpiredRecordings()
         notchPanel.show(model: self)
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             updates.start()
@@ -408,6 +437,12 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             await self.beginDictation()
             self.dictationStartupInFlight = false
+            if self.startupCancelled {
+                self.startupCancelled = false
+                self.pendingDictationEnd = false
+                await self.cancelDictation()
+                return
+            }
             if self.pendingDictationEnd {
                 self.pendingDictationEnd = false
                 await self.endDictation()
@@ -423,6 +458,20 @@ final class AppModel: ObservableObject {
         Task { await self.endDictation() }
     }
 
+    private func requestHotkeyDictationCancel() {
+        if dictationStartupInFlight {
+            startupCancelled = true
+            phase = .idle
+        } else if phase == .listening {
+            Task { await self.cancelDictation() }
+        }
+    }
+
+    private func play(_ sound: String) {
+        guard soundsEnabled else { return }
+        NSSound(named: sound)?.play()
+    }
+
     func beginDictation() async {
         guard activeSession == nil, phase != .processing, phase != .listening else { return }
         // Per-app mode selection may change while capture or inference awaits.
@@ -432,8 +481,9 @@ final class AppModel: ObservableObject {
         cancelPendingCorrectionLearning()
         phase = .listening
         partialTranscript = ""
-        audioLevel = 0
+        meter.reset()
         dictationStartedAt = .now
+        dictationBegan = Date()
 
         guard await permissions.requestMicrophone() else {
             activeDictationMode = nil
@@ -478,10 +528,11 @@ final class AppModel: ObservableObject {
                 recordingURL: audioURL,
                 onBuffer: { buffer in session.append(buffer) },
                 onLevel: { [weak self] level in
-                    Task { @MainActor in self?.audioLevel = level }
+                    Task { @MainActor in self?.meter.add(level) }
                 }
             )
             recovery.mark(.dictation, audioPaths: [audioURL.path])
+            play("Tink")
         } catch {
             microphone.stop()
             await createdSession?.cancel()
@@ -511,9 +562,18 @@ final class AppModel: ObservableObject {
         }
         phase = .processing
         activeSession = nil
+        play("Pop")
+        let secondsSpoken = session.capturedAudioDuration
+            ?? dictationBegan.map { Date().timeIntervalSince($0) } ?? 0
+        let applicationName = lastExternalApplicationName
+        // Kept outside the `do` so a failure at any later step can still save
+        // whatever was understood up to that point.
+        var raw = ""
+        var bestText = ""
+        var isCommand = false
 
         do {
-            let raw = try await session.finish()
+            raw = try await session.finish()
             let engineName = session.engineName
             guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AirScribeError.emptyTranscription
@@ -522,8 +582,12 @@ final class AppModel: ObservableObject {
             let invocation = assistantEnabled && mode != .code
                 ? assistantEngine.invocation(in: raw)
                 : nil
+            isCommand = invocation != nil
+            let expander = SnippetExpander(snippets)
+            let snippetText = invocation == nil ? expander.exactMatch(raw) : nil
+            var selection: String?
             let outputBase: String
-            if invocation != nil || mode == .code {
+            if invocation != nil || snippetText != nil || mode == .code {
                 outputBase = raw
             } else {
                 switch outputLanguageMode {
@@ -535,15 +599,21 @@ final class AppModel: ObservableObject {
                     outputBase = (try? await translator.translateToEnglish(raw)) ?? raw
                 }
             }
-            let immediateText: String
-            if let invocation {
-                immediateText = try await assistantEngine.respond(
+            let draft: String
+            if let snippetText {
+                draft = snippetText
+            } else if let invocation {
+                if !excludedContextApps.contains(lastExternalBundleIdentifier) {
+                    selection = textInserter.selectedText()
+                }
+                draft = try await assistantEngine.respond(
                     to: invocation,
                     context: activeContext,
-                    recentText: history.records.prefix(5).map(\.enhancedText)
+                    recentText: history.records.prefix(5).map(\.enhancedText),
+                    selection: selection
                 )
             } else {
-                immediateText = basicEnhancer.enhance(
+                draft = basicEnhancer.enhance(
                     outputBase,
                     mode: mode,
                     vocabulary: customVocabulary + contextualVocabularyTerms(mode: mode),
@@ -553,12 +623,16 @@ final class AppModel: ObservableObject {
                     framesEmail: emailFramingEnabled
                 )
             }
+            // Snippets expand last, so a rewrite can never alter saved text.
+            let expandsSnippets = snippetText == nil && invocation == nil && mode != .code
+            let immediateText = expandsSnippets ? expander.expand(draft) : draft
+            bestText = immediateText
             let polishPolicy = DictationPolishPolicy(
                 mode: mode,
                 onDeviceAvailable: useAppleIntelligence && foundationEnhancer.isAvailable,
                 cloudEnabled: cloudPolishEnabled,
                 waitForPolish: waitForPolish,
-                isAssistantInvocation: invocation != nil
+                isAssistantInvocation: invocation != nil || snippetText != nil
             )
             let requiresPolishedInsertion = polishPolicy.waitBeforeInsertion
             let initialInsertion: TextInserter.InsertionResult?
@@ -574,13 +648,21 @@ final class AppModel: ObservableObject {
             var copiedToClipboard = initialInsertion?.wasCopiedToClipboard ?? false
             var enhanced = immediateText
             if polishPolicy.shouldPolish {
-                enhanced = await onDevicePolished(enhanced, originalDictation: outputBase, mode: mode)
+                enhanced = await onDevicePolished(draft, originalDictation: outputBase, mode: mode)
                 enhanced = await cloudPolished(enhanced, originalDictation: outputBase, mode: mode)
+                if expandsSnippets { enhanced = expander.expand(enhanced) }
+                bestText = enhanced
             }
 
             var insertedText = immediateText
             var finalInsertionHandle = insertionHandle
-            if requiresPolishedInsertion {
+            if let selection, textInserter.selectedText() != selection {
+                // The selection moved while the edit was being written. Typing it
+                // now would replace something else.
+                try textInserter.copyToClipboard(enhanced)
+                copiedToClipboard = true
+                insertedText = enhanced
+            } else if requiresPolishedInsertion {
                 let result = try await textInserter.insert(
                     enhanced,
                     allowClipboardFallback: clipboardFallbackEnabled
@@ -614,10 +696,12 @@ final class AppModel: ObservableObject {
                     localeIdentifier: localeIdentifier,
                     engine: engineName,
                     latencyMilliseconds: latency,
-                    audioPath: activeAudioURL?.path
+                    audioPath: activeAudioURL?.path,
+                    audioSeconds: secondsSpoken,
+                    applicationName: applicationName.isEmpty ? nil : applicationName
                 )
             )
-            if invocation == nil, learnFromCorrections {
+            if invocation == nil, snippetText == nil, learnFromCorrections {
                 if let finalInsertionHandle {
                     observeCorrection(to: finalInsertionHandle)
                 } else if copiedToClipboard {
@@ -653,14 +737,162 @@ final class AppModel: ObservableObject {
                 }
             }
         } catch {
-            removeActiveAudio()
+            let saved = keepFailedDictation(
+                raw: raw,
+                text: bestText,
+                mode: mode,
+                engine: session.engineName,
+                seconds: secondsSpoken,
+                applicationName: applicationName,
+                isCommand: isCommand,
+                error: error
+            )
             recovery.complete()
             activeContext = .empty
             hotkey.reset()
             dictationStartupInFlight = false
             pendingDictationEnd = false
+            if saved {
+                show(message: error.localizedDescription + " It is saved in History.", seconds: 5)
+            } else {
+                show(error)
+            }
+        }
+        removeExpiredRecordings()
+    }
+
+    /// Whether a dictation that failed is worth keeping.
+    ///
+    /// Tapping the key by accident produces a short or silent recording, and
+    /// words refused by a password field must never be written to disk.
+    static func shouldKeepFailure(
+        _ error: Error, transcript: String, seconds: Double, peakLevel: Float, isCommand: Bool
+    ) -> Bool {
+        if case AirScribeError.secureInputActive = error { return false }
+        if error is CancellationError || isCommand { return false }
+        if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return seconds >= 2 && peakLevel >= 0.06
+    }
+
+    /// Saves a dictation that could not be transcribed or inserted. Previously
+    /// the recording was deleted here and the words were gone.
+    private func keepFailedDictation(
+        raw: String,
+        text: String,
+        mode: WritingMode,
+        engine: String,
+        seconds: Double,
+        applicationName: String,
+        isCommand: Bool,
+        error: Error
+    ) -> Bool {
+        guard Self.shouldKeepFailure(
+            error, transcript: raw, seconds: seconds, peakLevel: meter.peak, isCommand: isCommand
+        ), activeAudioURL != nil || !raw.isEmpty else {
+            removeActiveAudio()
+            return false
+        }
+        do {
+            try history.add(
+                DictationRecord(
+                    rawText: raw,
+                    enhancedText: text.isEmpty ? raw : text,
+                    mode: mode,
+                    localeIdentifier: localeIdentifier,
+                    engine: engine,
+                    latencyMilliseconds: 0,
+                    audioPath: activeAudioURL?.path,
+                    audioSeconds: seconds,
+                    applicationName: applicationName.isEmpty ? nil : applicationName,
+                    failure: error.localizedDescription
+                )
+            )
+            activeAudioURL = nil
+            return true
+        } catch {
+            // The recording stays on disk; only the index entry is missing.
+            activeAudioURL = nil
+            return false
+        }
+    }
+
+    /// Runs a saved recording through the current engine, language and mode rules.
+    func transcribeAgain(_ record: DictationRecord) async {
+        guard let path = record.audioPath, !retranscribing.contains(record.id) else { return }
+        retranscribing.insert(record.id)
+        defer { retranscribing.remove(record.id) }
+        do {
+            let result = try await fileTranscriber.transcribe(
+                URL(filePath: path),
+                localeIdentifier: localeIdentifier,
+                preferExtendedLanguages: preferExtendedLanguages,
+                context: transcriptionContext(mode: record.mode),
+                usesSpokenCode: record.mode == .code
+            )
+            let draft = basicEnhancer.enhance(
+                result.text,
+                mode: record.mode,
+                vocabulary: customVocabulary,
+                learnedCorrections: applicableLearnedCorrections(forBundleIdentifier: ""),
+                framesEmail: emailFramingEnabled
+            )
+            var text = await onDevicePolished(draft, originalDictation: result.text, mode: record.mode)
+            if record.mode != .code { text = SnippetExpander(snippets).expand(text) }
+            // The entry may have been deleted while this was running.
+            guard history.records.contains(where: { $0.id == record.id }) else { return }
+            try history.update(
+                DictationRecord(
+                    id: record.id,
+                    createdAt: record.createdAt,
+                    rawText: result.text,
+                    enhancedText: text,
+                    mode: record.mode,
+                    localeIdentifier: localeIdentifier,
+                    engine: result.engine,
+                    latencyMilliseconds: record.latencyMilliseconds,
+                    audioPath: record.audioPath,
+                    audioSeconds: result.seconds,
+                    applicationName: record.applicationName
+                )
+            )
+        } catch {
             show(error)
         }
+    }
+
+    func transcribeFile(_ url: URL) {
+        fileTranscriber.start(
+            url,
+            localeIdentifier: localeIdentifier,
+            preferExtendedLanguages: preferExtendedLanguages,
+            context: customVocabulary.isEmpty ? nil : "Preferred vocabulary: " + customVocabulary.joined(separator: ", ")
+        )
+    }
+
+    /// Types the most recent dictation again, for when it landed in the wrong place.
+    func insertLastDictation() async {
+        guard phase != .listening, phase != .processing, let record = history.records.first,
+              !record.enhancedText.isEmpty else { return }
+        do {
+            let result = try await textInserter.insert(
+                record.enhancedText, allowClipboardFallback: clipboardFallbackEnabled
+            )
+            phase = result.wasCopiedToClipboard ? .copied : .done
+            let shown = phase
+            try? await Task.sleep(for: .seconds(1.5))
+            if phase == shown { phase = .idle }
+        } catch {
+            show(error)
+        }
+    }
+
+    func copyToClipboard(_ text: String) {
+        do { try textInserter.copyToClipboard(text) } catch { show(error) }
+    }
+
+    private func removeExpiredRecordings() {
+        guard recordingRetention != .forever else { return }
+        history.removeAudio(olderThan: Date().addingTimeInterval(-Double(recordingRetention.rawValue) * 86_400))
     }
 
     /// Applies Apple Intelligence polish, keeping the input when the model is
@@ -722,7 +954,7 @@ final class AppModel: ObservableObject {
         removeActiveAudio()
         recovery.complete()
         partialTranscript = ""
-        audioLevel = 0
+        meter.reset()
         activeContext = .empty
         hotkey.reset()
         dictationStartupInFlight = false
@@ -1084,10 +1316,14 @@ final class AppModel: ObservableObject {
         acknowledgedCloudHost = ""
         clipboardFallbackEnabled = true
         emailFramingEnabled = true
+        snippets = []
+        soundsEnabled = false
+        recordingRetention = .forever
+        fileTranscriber.cancel()
         activeContext = .empty
         lastContextSummary = "No context captured"
         partialTranscript = ""
-        audioLevel = 0
+        meter.reset()
         phase = .idle
 
         // Settings reset above rewrote the owner-only preference file, so it is
@@ -1139,6 +1375,10 @@ final class AppModel: ObservableObject {
         OnboardingWindowController.shared.show(model: self)
     }
 
+    func showMainWindow(_ page: MainPage = .home) {
+        MainWindowController.shared.show(model: self, page: page)
+    }
+
     func showMeetings() {
         MeetingWindowController.shared.show(model: self)
     }
@@ -1147,13 +1387,17 @@ final class AppModel: ObservableObject {
         onboardingComplete = true
         restartHotkeyIfAuthorized()
         OnboardingWindowController.shared.close()
+        showMainWindow()
     }
 
     func show(_ error: Error) {
-        let message = error.localizedDescription
+        show(message: error.localizedDescription, seconds: 3)
+    }
+
+    private func show(message: String, seconds: Double) {
         phase = .error(message)
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(seconds))
             // Only clear the error this call raised; a newer, different error
             // must stay on screen for its own full duration.
             guard self?.phase == .error(message) else { return }

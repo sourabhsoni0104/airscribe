@@ -39,7 +39,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard urls.contains(where: { $0.scheme == "airscribe" && $0.host == "meetings" }) else { return }
-        AppModel.shared.showMeetings()
+        for url in urls {
+            if url.isFileURL { return openFile(url) }
+            guard url.scheme == "airscribe" else { continue }
+            switch url.host {
+            case "meetings": AppModel.shared.showMeetings()
+            case "history": AppModel.shared.showMainWindow(.history)
+            default: AppModel.shared.showMainWindow()
+            }
+        }
+    }
+
+    /// Opening the app again from Finder or Spotlight did nothing visible,
+    /// because AirScribe has no Dock icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { AppModel.shared.showMainWindow() }
+        return true
+    }
+
+    private func openFile(_ url: URL) {
+        AppModel.shared.showMainWindow(.files)
+        AppModel.shared.transcribeFile(url)
     }
 }

@@ -1,5 +1,4 @@
 import AppKit
-import AVFAudio
 import SwiftUI
 
 struct SettingsView: View {
@@ -18,11 +17,9 @@ struct SettingsView: View {
                 switch model.selectedSettingsSection {
                 case .general: GeneralSettingsView(model: model)
                 case .modes: ModesSettingsView(model: model)
-                case .vocabulary: VocabularySettingsView(model: model)
                 case .models: ModelSettingsView(model: model)
                 case .byok: CloudPolishSettingsView(model: model)
                 case .context: ContextSettingsView(model: model)
-                case .history: HistorySettingsView(store: model.history)
                 case .privacy: PrivacySettingsView(model: model)
                 case .app: MaintenanceSettingsView(model: model)
                 }
@@ -36,11 +33,9 @@ struct SettingsView: View {
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general = "General"
     case modes = "Writing Modes"
-    case vocabulary = "Vocabulary"
     case models = "Models & Languages"
     case context = "Context & Assistant"
-    case history = "History"
-    case byok = "BYOK Polish"
+    case byok = "Cloud Polish"
     case privacy = "Privacy"
     case app = "App & Updates"
 
@@ -50,10 +45,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .modes: "slider.horizontal.3"
-        case .vocabulary: "text.book.closed"
         case .models: "cpu"
         case .context: "viewfinder"
-        case .history: "clock.arrow.circlepath"
         case .byok: "key"
         case .privacy: "hand.raised"
         case .app: "arrow.triangle.2.circlepath"
@@ -82,7 +75,7 @@ private struct ContextSettingsView: View {
 
             Section("Inline assistant") {
                 Toggle("Enable “Hey AirScribe”", isOn: $model.assistantEnabled)
-                Text("Only dictation beginning with “AirScribe” or “Hey AirScribe” invokes the assistant. Other questions are inserted as dictated text.")
+                Text("Start with “AirScribe” to give a command. Select text first to edit it, for example “AirScribe, make this shorter”. Everything else is typed as you said it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -396,14 +389,21 @@ private struct GeneralSettingsView: View {
                 Picker("Default mode", selection: $model.selectedMode) {
                     ForEach(WritingMode.allCases) { Text($0.rawValue).tag($0) }
                 }
-                TextField("Language locale (use “auto” for Hindi + English)", text: $model.localeIdentifier)
+                Picker("I speak", selection: $model.localeIdentifier) {
+                    ForEach(SpokenLanguage.choices(including: model.localeIdentifier)) { Text($0.name).tag($0.id) }
+                }
+                if model.localeIdentifier == SpokenLanguage.automatic.id {
+                    Text("Best for switching between languages in one sentence, such as Hindi and English.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Picker("Output", selection: $model.outputLanguageMode) {
                     ForEach(OutputLanguageMode.allCases) { mode in
                         Label(mode.rawValue, systemImage: mode.systemImage).tag(mode)
                     }
                 }
                 if model.outputLanguageMode == .romanizedHindi {
-                    Text("Keeps Hindi wording and meaning, but writes it in the Latin alphabet. English words remain unchanged. Use the “auto” locale for mixed Hindi and English speech.")
+                    Text("Keeps Hindi wording and meaning, but writes it in the Latin alphabet. English words remain unchanged. Choose “Detect automatically” for mixed Hindi and English speech.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -412,7 +412,8 @@ private struct GeneralSettingsView: View {
                         Text(hotkey.title).tag(hotkey)
                     }
                 }
-                Text("Hold the selected key for push-to-talk, or double-press it for hands-free listening.")
+                Toggle("Play a sound when listening starts and stops", isOn: $model.soundsEnabled)
+                Text("Hold the key to talk, or press it twice to keep listening. Press Esc to cancel.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -433,6 +434,14 @@ private struct GeneralSettingsView: View {
                 Text(model.emailFramingEnabled
                      ? "A casual message gets “Hi,” and “Regards,”. A formal one gets “Dear Sir/Madam,” and “Thanking you, Yours sincerely,”. Whatever you dictate yourself is left as it is, and no recipient name is ever invented."
                      : "Only the body you dictate is written. Add your own greeting and sign-off.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Recordings") {
+                Picker("Microphone recordings", selection: $model.recordingRetention) {
+                    ForEach(RecordingRetention.allCases) { Text($0.title).tag($0) }
+                }
+                Text("Recordings let you replay a dictation or transcribe it again. Deleting them keeps the text.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -501,233 +510,6 @@ private struct MaintenanceSettingsView: View {
         .formStyle(.grouped)
         .padding()
         .onAppear { model.launchAtLogin.refresh() }
-    }
-}
-
-private struct VocabularySettingsView: View {
-    @ObservedObject var model: AppModel
-    @State private var newTerm = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Custom vocabulary").font(.title2.bold())
-            Text("Add names, products, and industry terms that must keep their exact spelling.")
-                .foregroundStyle(.secondary)
-            Toggle("Learn vocabulary from my corrections", isOn: $model.learnFromCorrections)
-            Text("When you edit text just inserted by AirScribe, stable word corrections are learned locally. Unrelated field changes are ignored.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack {
-                TextField("Add a term", text: $newTerm)
-                    .onSubmit(add)
-                Button("Add", action: add)
-                    .disabled(newTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            List {
-                if !model.learnedCorrections.isEmpty {
-                    Section("Learned corrections") {
-                        ForEach(model.learnedCorrections.keys.sorted(), id: \.self) { heard in
-                            HStack(alignment: .firstTextBaseline) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(heard)
-                                        Image(systemName: "arrow.right")
-                                            .foregroundStyle(.secondary)
-                                        Text(model.learnedCorrections[heard] ?? "")
-                                            .fontWeight(.semibold)
-                                    }
-                                    Text(model.learnedCorrectionScopeDescription(for: heard))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button {
-                                    model.removeLearnedCorrection(heard)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Forget \(heard)")
-                            }
-                        }
-                    }
-                    Text("A misheard name is corrected everywhere. A shortening or a style change only applies in the app you taught it in, so a habit from one site does not follow you into your email.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Section("Vocabulary") {
-                ForEach(model.customVocabulary, id: \.self) { term in
-                    Text(term)
-                }
-                .onDelete(perform: model.removeVocabularyTerms)
-                }
-            }
-            .overlay {
-                if model.customVocabulary.isEmpty && model.learnedCorrections.isEmpty {
-                    ContentUnavailableView("No custom terms", systemImage: "text.badge.plus", description: Text("Your vocabulary stays on this Mac."))
-                }
-            }
-        }
-        .padding(24)
-    }
-
-    private func add() {
-        model.addVocabularyTerm(newTerm)
-        newTerm = ""
-    }
-}
-
-private struct HistorySettingsView: View {
-    @ObservedObject var store: HistoryStore
-    @State private var query = ""
-    @State private var audioPlayer: AVAudioPlayer?
-    @State private var playingRecordID: UUID?
-    @State private var audioMessage = ""
-    private let playbackTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Label("Dictation history", systemImage: "waveform.badge.mic")
-                        .font(.title2.bold())
-                    Spacer()
-                    Text("\(store.records.count) saved")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                }
-                Text("Completed dictations and their microphone recordings are saved locally on this Mac.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                if !audioMessage.isEmpty {
-                    Text(audioMessage)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                if let error = store.lastError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
-            .padding(.horizontal)
-            .padding(.top)
-
-            HStack {
-                TextField("Search dictations", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                Button("Delete all", role: .destructive) {
-                    stopPlayback()
-                    try? store.deleteAll()
-                }
-                    .disabled(store.records.isEmpty)
-            }
-            .padding()
-
-            List(store.search(query)) { record in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(record.mode.rawValue).font(.caption.bold())
-                        Text(record.createdAt, style: .date).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(record.latencyMilliseconds) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Text(record.enhancedText).lineLimit(3)
-                    HStack {
-                        if audioURL(for: record) != nil {
-                            Label("Audio saved", systemImage: "checkmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                            Button {
-                                togglePlayback(record)
-                            } label: {
-                                Label(
-                                    playingRecordID == record.id ? "Stop" : "Play recording",
-                                    systemImage: playingRecordID == record.id ? "stop.fill" : "play.fill"
-                                )
-                            }
-                        } else {
-                            Label("Audio unavailable", systemImage: "waveform.slash")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(record.enhancedText, forType: .string) }
-                        Button("Export…") { export(record) }
-                        Spacer()
-                        Text(record.localeIdentifier).font(.caption).foregroundStyle(.secondary)
-                        Button("Delete", role: .destructive) {
-                            if playingRecordID == record.id { stopPlayback() }
-                            store.delete(record)
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .padding(.vertical, 5)
-            }
-            .overlay {
-                if store.records.isEmpty {
-                    ContentUnavailableView("No dictations yet", systemImage: "waveform", description: Text("Completed dictations will appear here."))
-                }
-            }
-        }
-        .onDisappear(perform: stopPlayback)
-        .onReceive(playbackTimer) { _ in
-            if let audioPlayer,
-               playingRecordID != nil,
-               !audioPlayer.isPlaying,
-               audioPlayer.currentTime > 0 {
-                self.audioPlayer = nil
-                playingRecordID = nil
-            }
-        }
-    }
-
-    private func export(_ record: DictationRecord) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "AirScribe-\(record.id.uuidString.prefix(8)).txt"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try record.enhancedText.write(to: url, atomically: true, encoding: .utf8)
-            audioMessage = ""
-        } catch {
-            audioMessage = "Export failed: \(error.localizedDescription)"
-        }
-    }
-
-    private func audioURL(for record: DictationRecord) -> URL? {
-        guard let path = record.audioPath else { return nil }
-        let url = URL(filePath: path)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
-    private func togglePlayback(_ record: DictationRecord) {
-        if playingRecordID == record.id {
-            stopPlayback()
-            return
-        }
-        stopPlayback()
-        guard let url = audioURL(for: record) else {
-            audioMessage = "The recording file for this dictation is no longer available."
-            return
-        }
-        do {
-            let player = try AVAudioPlayer(contentsOf: url)
-            guard player.prepareToPlay(), player.play() else {
-                audioMessage = "This recording could not be played."
-                return
-            }
-            audioPlayer = player
-            playingRecordID = record.id
-            audioMessage = ""
-        } catch {
-            audioMessage = "This recording could not be played: \(error.localizedDescription)"
-        }
-    }
-
-    private func stopPlayback() {
-        audioPlayer?.stop()
-        audioPlayer = nil
-        playingRecordID = nil
     }
 }
 

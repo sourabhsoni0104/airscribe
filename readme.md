@@ -128,7 +128,7 @@ spctl --assess --type execute --verbose=2 /Applications/AirScribe.app
 
 ## First launch
 
-AirScribe lives in your menu bar. There's no Dock icon and no main window, so look for the waveform in the menu bar.
+AirScribe lives in your menu bar, so look for the waveform there. **Open AirScribe** in that menu shows the main window, with your history, snippets, vocabulary, and file transcription. Opening the app again from Spotlight or Finder does the same.
 
 You'll be asked for two permissions. Onboarding walks you through both, and the Privacy pane in Settings always shows where you stand.
 
@@ -149,6 +149,8 @@ Later, if you want automatic language detection or you speak more than one langu
 
 Hold Control, talk, release. That's the whole thing.
 
+Press Esc to cancel. If you press another key while holding Control, AirScribe treats it as a normal shortcut such as Control-C and drops the recording.
+
 If you'd rather not hold the key down, press Control twice quickly to keep listening, then press it again to stop. You can switch the trigger to Option, Command, or Fn in Settings.
 
 Click the notch panel to pick a writing mode, or set up per-app rules and let AirScribe choose:
@@ -162,6 +164,24 @@ Click the notch panel to pick a writing mode, or set up per-app rules and let Ai
 | Code | Literal source code, spoken operators, identifier casing, strings, and indentation. |
 
 Start a sentence with "AirScribe" or "Hey AirScribe" to talk to the assistant instead of dictating. For example, "Hey AirScribe, make that more formal." Anything else gets typed out as-is, including ordinary sentences that happen to contain the word scribe.
+
+### Editing text by voice
+
+Select some text in any app, hold Control, and say what to do with it:
+
+- "AirScribe, make this shorter"
+- "AirScribe, turn this into a bullet list"
+- "AirScribe, make this uppercase"
+
+The result replaces the selection. Case changes, lists, sorting, and joining lines are exact and work on every Mac. Anything that needs rewriting uses Apple Intelligence on your Mac. If the selection changes before the edit is ready, the result goes to your clipboard instead of replacing the wrong thing.
+
+### Snippets
+
+Save a phrase and the text it stands for, then say the phrase. "My meeting link" can type your room's address. Snippets also work in the middle of a sentence, and `{date}` and `{time}` fill in the current one. Saved text is inserted exactly as written and is never sent to a cloud provider.
+
+### Transcribing a file
+
+Open **Transcribe a file** and drop in a voice note, a lecture, or a video. You get text you can copy, save, or summarize, all on your Mac.
 
 To record a meeting, use the menu bar or open `airscribe://meetings`.
 
@@ -211,6 +231,10 @@ AirScribe checks that text actually landed before it claims success. If it can't
 
 That overwrites whatever you had copied, so there's a switch in Settings to turn the fallback off. With it off you get an error instead and your clipboard is left alone.
 
+### When something fails
+
+If transcription or insertion fails, the recording and any text are kept in History, marked as not delivered. **Transcribe again** runs the saved recording through the current model and language. Accidental taps, silence, and anything refused by a password field are not kept.
+
 Dictation is refused outright while a password field has focus.
 
 ## What it can do
@@ -234,7 +258,7 @@ If you dictate your own greeting or sign-off, that is left exactly as you said i
 
 If Apple Intelligence is available you can turn on a deeper cleanup pass, still on-device. It works in every mode, including General, and cleans dictated questions without answering them. General mode requests minimal edits that preserve your wording. New installations wait and insert the finished text once; you can choose immediate insertion followed by a safe replacement instead. Existing insertion preferences are preserved.
 
-**Languages.** Dictate in whatever locale you pick, or use `auto` with the language pack installed. Output can stay in the original language, come out as Romanized Hindi, or be translated to English locally. Transliteration is deterministic and never turns into translation, so English words pass straight through.
+**Languages.** Pick your language from the menu bar or Settings, or choose **Detect automatically** if you switch languages mid-sentence. Output can stay in the original language, come out as Romanized Hindi, or be translated to English locally. Transliteration is deterministic and never turns into translation, so English words pass straight through.
 
 Anything a language model produces gets checked before it replaces your words. If a rewrite or translation loses names, numbers, or a big chunk of what you said, it's thrown away and you keep the original.
 
@@ -253,23 +277,21 @@ It can also learn from your corrections: fix a misheard name once, in the same f
 
 **Context and the assistant.** Off by default. If you turn it on, AirScribe can look at the active app, window title, focused text, clipboard, and text on screen, and use that to spell names correctly. There's a per-app exclusion list. It skips secure fields, and skips anything it can't positively identify as safe. The "Hey AirScribe" assistant answers from your recent dictation and this local context. None of it is ever sent to the cloud, even if cloud polish is on.
 
-**History.** Everything you dictate is searchable locally, with the raw text, the cleaned text, which engine ran, and how long it took. You can replay the original audio, copy, export, delete one entry, or delete the lot.
+**History.** Everything you dictate is searchable locally, with the raw text, the cleaned text, which engine ran, and how long it took. You can replay the original audio, transcribe it again, copy, export, delete one entry, or delete the lot. Settings can remove recordings after 1, 7, or 30 days and keep the text. The home screen shows how much you have dictated and roughly how much typing it saved, measured against 40 words a minute.
 
 **System bits.** Menu bar app with a notch panel that stays out of the way when idle. Launch at login. If AirScribe is killed mid-recording, the audio is kept and offered to you next time you open it. Updates arrive automatically over HTTPS with signature checking. Hardened Runtime is on, recordings and transcripts are readable only by you, and API keys live in the Keychain.
 
 ## Settings
 
-Nine panes, reachable from the menu bar.
+Seven panes, reachable from the menu bar. History and Vocabulary are in the main window.
 
 | Pane | What's in it |
 |---|---|
-| General | Default mode, locale, output language, hotkey, polish behaviour, clipboard fallback |
+| General | Default mode, spoken language, output language, hotkey, sounds, polish behaviour, how long recordings are kept, clipboard fallback |
 | Writing Modes | Per-mode instructions, per-app mappings |
-| Vocabulary | Your terms, and every learned correction with a delete button |
 | Models & Languages | Model status, pause and resume, reveal folder, language pack |
 | Context & Assistant | Context sources, app exclusions, assistant toggle |
-| History | Search, replay, copy, export, delete |
-| BYOK Polish | Optional cloud provider, model ID, API key |
+| Cloud Polish | Optional cloud provider, model ID, API key |
 | Privacy | Permission status, and Delete Everything on This Mac |
 | App & Updates | Launch at login, update checks, recovered recordings |
 
@@ -281,7 +303,7 @@ All of it sits under your own account:
 |---|---|
 | Dictation history and audio | `~/Library/Application Support/AirScribe/history.json` and `audio/` |
 | Meeting transcripts and audio | `~/Library/Application Support/AirScribe/meetings.json` and `MeetingAudio/` |
-| Vocabulary, learned corrections, mode instructions | `~/Library/Application Support/AirScribe/preferences.json` |
+| Vocabulary, snippets, learned corrections, mode instructions | `~/Library/Application Support/AirScribe/preferences.json` |
 | Downloaded models | `~/Library/Application Support/AirScribe/models/` |
 | Other settings | `~/Library/Preferences/com.airscribe.mac.plist` |
 | Cloud API key, if you set one | Keychain, service `com.airscribe.mac.cloud-polish` |
@@ -328,7 +350,7 @@ Only transcript text is sent. Your microphone audio never leaves the machine, an
 
 Your key is kept in the Keychain with device-only protection, never in a file or a plist. If the endpoint you enter isn't a host AirScribe recognizes, it will not send your key until you confirm that host by hand, so a typo can't leak it. If a response comes back truncated or missing part of what you said, it's discarded and your local text is used instead. A provider being down never blocks dictation.
 
-Set it up under Settings, BYOK Polish: an HTTPS endpoint using the OpenAI Responses API shape, a model ID, and your key.
+Set it up under Settings, Cloud Polish: an HTTPS endpoint using the OpenAI Responses API shape, a model ID, and your key.
 
 ## Building it yourself
 

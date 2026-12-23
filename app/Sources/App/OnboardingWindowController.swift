@@ -16,7 +16,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
 
         let content = OnboardingView(model: model)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 700, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -43,7 +43,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-private struct OnboardingView: View {
+struct OnboardingView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var permissions: PermissionManager
     @ObservedObject private var modelManager: ModelManager
@@ -54,167 +54,154 @@ private struct OnboardingView: View {
         modelManager = model.modelManager
     }
 
+    @State private var practice = ""
+
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.09, green: 0.06, blue: 0.16), Color(red: 0.16, green: 0.07, blue: 0.22)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            VStack(alignment: .leading, spacing: 22) {
-                HStack(spacing: 14) {
-                    Image(nsImage: NSApplication.shared.applicationIconImage)
-                        .resizable()
-                        .frame(width: 58, height: 58)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("AirScribe").font(.largeTitle.bold())
-                        Text("Private voice-to-text, ready anywhere on your Mac.")
-                            .foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 18) {
+                Spacer()
+                ZStack {
+                    Capsule().fill(.black)
+                    HStack(spacing: 8) {
+                        ScribeStroke()
+                            .stroke(.white, style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 118, height: 49)
+                        Capsule().fill(Brand.cursor).frame(width: 6, height: 24)
                     }
                 }
+                .frame(width: 206, height: 86)
+                Text("Talk.\nIt types.").font(Brand.title(42)).lineSpacing(-4)
+                Text("Your voice stays on this Mac. No account, no cloud, no tracking.")
+                    .font(.system(size: 15, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+            .foregroundStyle(.white)
+            .padding(30)
+            .frame(width: 270)
+            .frame(maxHeight: .infinity)
+            .background(Brand.violet)
 
-                HStack(alignment: .top, spacing: 14) {
-                    SetupCard(
-                        number: "1",
-                        title: "Microphone",
-                        detail: "Capture your voice. Audio remains on this Mac.",
-                        granted: permissions.microphoneGranted,
-                        actionTitle: "Allow microphone"
-                    ) {
-                        Task { _ = await permissions.requestMicrophone() }
-                    }
-                    SetupCard(
-                        number: "2",
-                        title: "Control & insertion",
-                        detail: "One macOS permission enables your dictation shortcut and places text in other apps.",
-                        granted: permissions.accessibilityGranted,
-                        actionTitle: permissions.accessibilityGrantIsStale
-                            ? "Fix Accessibility"
-                            : "Allow Accessibility"
-                    ) {
-                        // A stale grant cannot be repaired by asking again: macOS
-                        // already lists the app as allowed. Clear the record first.
-                        Task {
-                            if permissions.accessibilityGrantIsStale {
-                                await permissions.resetAccessibilityPermission()
-                            }
-                            model.requestControlAndInsertionPermission()
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Set up AirScribe").font(Brand.title(26)).padding(.bottom, 10)
+                SetupStep(
+                    title: "Let it hear you",
+                    detail: "Used only while you hold the key.",
+                    done: permissions.microphoneGranted,
+                    button: "Allow microphone"
+                ) { Task { _ = await permissions.requestMicrophone() } }
+                SetupStep(
+                    title: "Let it type for you",
+                    detail: permissions.accessibilityGrantIsStale
+                        ? "macOS has an outdated entry for AirScribe, so it needs to be reset."
+                        : "macOS calls this Accessibility. It also makes the \(model.dictationHotkey.keyName) key work.",
+                    done: permissions.accessibilityGranted,
+                    button: permissions.accessibilityGrantIsStale ? "Reset and allow" : "Allow typing"
+                ) {
+                    // A stale grant cannot be repaired by asking again: macOS
+                    // already lists the app as allowed. Clear the record first.
+                    Task {
+                        if permissions.accessibilityGrantIsStale {
+                            await permissions.resetAccessibilityPermission()
                         }
-                    }
-                    SetupCard(
-                        number: "3",
-                        title: "On-device models",
-                        detail: "Prepare private transcription locally. Downloads can continue in the background.",
-                        granted: modelManager.state == .installed,
-                        actionTitle: "Prepare models"
-                    ) {
-                        modelManager.startAutomaticInstallation()
+                        model.requestControlAndInsertionPermission()
                     }
                 }
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 11) {
-                        HStack {
-                            Label("AirScribe Models · on-device", systemImage: "cpu")
-                                .font(.headline)
-                            Spacer()
-                            Text(modelManager.state.title)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if let progress = modelManager.state.progress {
-                            ProgressView(value: progress)
-                        }
-                        HStack {
-                            Text("Downloads automatically. Apple on-device transcription is usable while it finishes.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            switch modelManager.state {
-                            case .downloading, .checking, .verifying:
-                                Button("Pause") { modelManager.pauseInstallation() }
-                            case .failed, .paused, .idle:
-                                Button("Resume") { modelManager.retryInstallation() }
-                            case .installed:
-                                Label("Verified", systemImage: "checkmark.seal.fill")
-                                    .foregroundStyle(.green)
-                            }
-                        }
-                    }
-                    .padding(4)
+                modelStep
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Try it").font(.system(size: 16, weight: .bold, design: .rounded))
+                    TextField(
+                        "Practice",
+                        text: $practice,
+                        prompt: Text("Click here, hold \(model.dictationHotkey.keyName), say something, let go"),
+                        axis: .vertical
+                    )
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .lineLimit(3, reservesSpace: true)
+                    .padding(12)
+                    .background(Brand.violet.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
                 }
-
+                .padding(.top, 18)
+                Spacer(minLength: 16)
                 HStack {
-                    Label("No account. No transcription API. No telemetry.", systemImage: "lock.shield.fill")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Refresh") {
-                        model.refreshPermissionsAndHotkey()
+                    Button(permissions.microphoneGranted && permissions.accessibilityGranted ? "Start using AirScribe" : "Finish later") {
+                        model.finishOnboarding()
                     }
-                    Button("Finish setup") { model.finishOnboarding() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.extraLarge)
                 }
             }
-            .padding(34)
+            .padding(30)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(nsColor: .textBackgroundColor))
         }
-        .preferredColorScheme(.dark)
+        .ignoresSafeArea()
+        .tint(Brand.violet)
         .onAppear {
             model.refreshPermissionsAndHotkey()
             modelManager.startAutomaticInstallation()
         }
     }
+
+    private var modelStep: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 14) {
+                StepMark(done: modelManager.state == .installed)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Download the speech model").font(.system(size: 16, weight: .bold, design: .rounded))
+                    Text(modelManager.state == .installed
+                        ? "Ready. Dictation now works offline."
+                        : "\(modelManager.state.title). You can dictate with Apple’s engine while it finishes.")
+                        .font(.system(size: 14)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let progress = modelManager.state.progress { ProgressView(value: progress) }
+                }
+                Spacer(minLength: 8)
+                switch modelManager.state {
+                case .downloading, .checking, .verifying: Button("Pause") { modelManager.pauseInstallation() }
+                case .failed, .paused, .idle: Button("Resume") { modelManager.retryInstallation() }
+                case .installed: EmptyView()
+                }
+            }
+        }
+        .padding(.vertical, 14)
+        .overlay(alignment: .bottom) { Divider() }
+    }
 }
 
-private struct SetupCard: View {
-    let number: String
+private struct StepMark: View {
+    let done: Bool
+
+    var body: some View {
+        Image(systemName: done ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 21))
+            .foregroundStyle(done ? Color.green : Color.secondary)
+            .accessibilityLabel(done ? "Done" : "Not done")
+    }
+}
+
+private struct SetupStep: View {
     let title: String
     let detail: String
-    let granted: Bool
-    let actionTitle: String
+    let done: Bool
+    let button: String
     let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(number)
-                    .font(.caption.bold())
-                    .frame(width: 24, height: 24)
-                    .background(.white.opacity(0.1), in: Circle())
-                Spacer()
-                Image(systemName: granted ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(granted ? .green : .secondary)
+        HStack(alignment: .top, spacing: 14) {
+            StepMark(done: done)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 16, weight: .bold, design: .rounded))
+                Text(detail).font(.system(size: 14)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(title).font(.headline)
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .topLeading)
-            if granted {
-                Label("Allowed", systemImage: "checkmark")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.green)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
-            } else {
-                Button(actionTitle, action: action)
-                    .frame(maxWidth: .infinity)
-            }
+            Spacer(minLength: 8)
+            if !done { Button(button, action: action).controlSize(.large) }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity)
-        .background(
-            granted ? .green.opacity(0.055) : .white.opacity(0.055),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(granted ? .green.opacity(0.4) : .white.opacity(0.1))
-        }
+        .padding(.vertical, 14)
+        .overlay(alignment: .bottom) { Divider() }
     }
 }

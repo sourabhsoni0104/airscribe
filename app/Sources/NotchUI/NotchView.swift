@@ -36,72 +36,74 @@ struct NotchView: View {
         case .idle:
             Color.clear
         case .peek:
-            ZStack(alignment: .leading) {
-                logo(size: 72)
-                    .offset(x: -8, y: 8)
-                VStack(spacing: 8) {
-                    Text("How do you want this to sound?")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .frame(maxWidth: .infinity)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 6) {
-                        ForEach(WritingMode.allCases) { mode in
-                            Button {
-                                model.chooseMode(mode)
-                            } label: {
-                                Label(mode.rawValue, systemImage: mode.systemImage)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .padding(.horizontal, 9)
-                                    .frame(height: 27)
-                                    .background(model.selectedMode == mode ? Color.white : Color.white.opacity(0.1))
-                                    .foregroundStyle(model.selectedMode == mode ? .black : .white.opacity(0.76))
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(mode.rawValue)
-                            .accessibilityValue(model.selectedMode == mode ? "Selected" : "Not selected")
+            VStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    ForEach(WritingMode.allCases) { mode in
+                        Button { model.chooseMode(mode) } label: {
+                            Text(mode.rawValue)
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 32)
+                                .background(model.selectedMode == mode ? Color.white : .clear, in: Capsule())
+                                .foregroundStyle(model.selectedMode == mode ? .black : .white.opacity(0.82))
+                                .contentShape(Capsule())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(model.selectedMode == mode ? "Selected" : "Not selected")
                     }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                .padding(3)
+                .background(.white.opacity(0.14), in: Capsule())
+                HStack {
+                    Text("Hold \(model.dictationHotkey.keyName) to talk")
+                    Spacer()
+                    Button("Open AirScribe") { model.hidePeek(); model.showMainWindow() }
+                        .buttonStyle(.plain)
+                        .underline()
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.82))
+                .padding(.horizontal, 8)
             }
-            .frame(minHeight: 72)
             .padding(.top, NotchLayout.expandedContentTopInset(on: NotchLayout.notchedScreen()))
         case .listening:
-            VStack(spacing: 5) {
-                HStack(spacing: 11) {
-                    NotchLogo(size: 24)
-                    waveform
-                    Text(model.selectedMode.rawValue)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Circle()
-                        .fill(Color(red: 1, green: 0.34, blue: 0.32))
-                        .frame(width: 8, height: 8)
-                        .shadow(color: .red.opacity(0.7), radius: 5)
-                    Text("REC")
-                        .font(.system(size: 8, weight: .heavy, design: .rounded))
-                        .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.4))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Circle().fill(Brand.cursor).frame(width: 9, height: 9)
+                    LiveWaveform(meter: model.meter, barWidth: 3, spacing: 2.5)
+                        .foregroundStyle(.white)
+                        .frame(height: 28)
+                    if let began = model.dictationBegan {
+                        Text(timerInterval: began ... began.addingTimeInterval(86_400), countsDown: false)
+                            .monospacedDigit()
+                            .frame(width: 42, alignment: .trailing)
+                    }
                 }
-                if !model.partialTranscript.isEmpty {
+                if model.partialTranscript.isEmpty {
+                    HStack {
+                        Text("\(model.selectedMode.rawValue) mode")
+                        Spacer()
+                        Text("Esc to cancel")
+                    }
+                    .foregroundStyle(.white.opacity(0.72))
+                } else {
+                    // Keep the newest words visible once the text outgrows two lines.
                     Text(model.partialTranscript)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.76))
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .truncationMode(.head)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.opacity)
                 }
             }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white)
             // The top of this panel is underneath the MacBook's physical cutout.
             // Keep the live waveform below it so none of the bars are obscured.
             .padding(.top, NotchLayout.physicalNotchHeight(on: NotchLayout.notchedScreen()) + 7)
         case .processing:
             HStack(spacing: 11) {
-                logo(size: 22)
                 ProgressView().controlSize(.small).tint(.white)
-                Text(model.isUsingCloud ? "Cloud polishing…" : "Polishing…")
-                    .font(.system(size: 12, weight: .semibold))
+                Text(model.isUsingCloud ? "Cloud polishing…" : "Writing it up…")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.8))
                 if model.isUsingCloud {
                     Image(systemName: "cloud.fill")
@@ -112,26 +114,26 @@ struct NotchView: View {
             .padding(.top, NotchLayout.expandedContentTopInset(on: NotchLayout.notchedScreen()))
         case .done:
             Label("Inserted", systemImage: "checkmark.circle.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color(red: 0.65, green: 0.95, blue: 0.45))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Brand.lime)
                 .padding(.top, NotchLayout.expandedContentTopInset(on: NotchLayout.notchedScreen()))
         case .copied:
             VStack(spacing: 3) {
                 Label("Copied", systemImage: "doc.on.clipboard.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.65, green: 0.95, blue: 0.45))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Brand.lime)
                 Text("No text box found, paste with ⌘V")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white.opacity(0.72))
             }
             .padding(.top, NotchLayout.expandedContentTopInset(on: NotchLayout.notchedScreen()))
         case let .learned(heard, correction):
             VStack(spacing: 3) {
                 Label("Learned", systemImage: "brain.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.65, green: 0.95, blue: 0.45))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Brand.lime)
                 Text("“\(heard)” → “\(correction)”")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white.opacity(0.78))
                     .lineLimit(1)
             }
@@ -140,9 +142,9 @@ struct NotchView: View {
             HStack(spacing: 9) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 Text(message)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white.opacity(0.82))
-                    .lineLimit(2)
+                    .lineLimit(3)
             }
             .padding(.top, NotchLayout.expandedContentTopInset(on: NotchLayout.notchedScreen()))
         }
@@ -154,24 +156,6 @@ struct NotchView: View {
         } else {
             model.schedulePeekDismissal()
         }
-    }
-
-    private var waveform: some View {
-        HStack(spacing: 2.5) {
-            ForEach(0 ..< 23, id: \.self) { index in
-                let rhythm = CGFloat((index * 7) % 11) / 11
-                Capsule()
-                    .fill(.white.opacity(0.88))
-                    .frame(width: 2.2, height: max(3, CGFloat(model.audioLevel) * (8 + rhythm * 19)))
-                    .animation(.easeOut(duration: 0.12), value: model.audioLevel)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 26)
-    }
-
-    @ViewBuilder
-    private func logo(size: CGFloat) -> some View {
-        NotchLogo(size: size)
     }
 }
 
@@ -206,24 +190,24 @@ enum NotchLayout {
             // The visible black shape remains the exact physical notch size.
             return NSSize(width: physicalNotchWidth(on: screen), height: physicalNotchHeight(on: screen) + 16)
         case .peek:
-            return NSSize(width: 510, height: physicalNotchHeight(on: screen) + 88)
+            return NSSize(width: 440, height: physicalNotchHeight(on: screen) + 86)
         case .listening:
             let notchHeight = physicalNotchHeight(on: screen)
-            return NSSize(width: 350, height: notchHeight + (hasTranscript ? 64 : 44))
+            return NSSize(width: 420, height: notchHeight + (hasTranscript ? 88 : 72))
         case .processing:
-            return NSSize(width: 270, height: physicalNotchHeight(on: screen) + 44)
+            return NSSize(width: 250, height: physicalNotchHeight(on: screen) + 44)
         case .done:
             return NSSize(width: 150, height: physicalNotchHeight(on: screen) + 36)
         case .copied:
-            return NSSize(width: 280, height: physicalNotchHeight(on: screen) + 50)
+            return NSSize(width: 310, height: physicalNotchHeight(on: screen) + 54)
         case let .learned(heard, correction):
             let contentLength = min(44, heard.count + correction.count)
             return NSSize(
-                width: max(250, CGFloat(contentLength * 7)),
+                width: max(260, CGFloat(contentLength * 8)),
                 height: physicalNotchHeight(on: screen) + 50
             )
         case .error:
-            return NSSize(width: 360, height: physicalNotchHeight(on: screen) + 48)
+            return NSSize(width: 420, height: physicalNotchHeight(on: screen) + 62)
         }
     }
 
@@ -245,39 +229,6 @@ enum NotchLayout {
 
     static func expandedContentTopInset(on screen: NSScreen?) -> CGFloat {
         physicalNotchHeight(on: screen) + 7
-    }
-}
-
-/// The audio meter publishes many updates per second. Loading the SVG from disk in
-/// `NotchView.body` for every update made the logo flash between rendered frames.
-/// Reusing one image and opting it out of waveform transactions keeps it stable.
-private struct NotchLogo: View {
-    let size: CGFloat
-
-    private static let image: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "AirScribeLogo", withExtension: "svg") else {
-            return nil
-        }
-        return NSImage(contentsOf: url)
-    }()
-
-    var body: some View {
-        Group {
-            if let image = Self.image {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .clipShape(RoundedRectangle(cornerRadius: size * 0.23))
-            } else {
-                RoundedRectangle(cornerRadius: size * 0.23)
-                    .fill(LinearGradient(colors: [.purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .overlay(Text("A").font(.system(size: size * 0.45, weight: .black)).foregroundStyle(.white))
-            }
-        }
-        .frame(width: size, height: size)
-        .transaction { transaction in
-            transaction.animation = nil
-        }
     }
 }
 

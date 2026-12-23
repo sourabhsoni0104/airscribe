@@ -35,7 +35,7 @@ cask "airscribe" do
       Microphone, so it can hear you.
       Accessibility, for the hold-to-talk key and for typing text into other apps.
 
-    Its speech model (about 713 MB) downloads on first launch. Until that
+    Its speech model (about 2.2 GB) downloads on first launch. Until that
     finishes, dictation falls back to Apple's built-in recognition.
 
     This build is not notarized, and Homebrew quarantines what it downloads, so

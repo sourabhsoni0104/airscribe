@@ -70,6 +70,39 @@ final class ASREngineRouter: TranscriptionEngine, @unchecked Sendable {
         )
     }
 
+    /// Whether files can use a downloaded model rather than system speech.
+    func hasModel(preferExtendedLanguages: Bool, usesSpokenCode: Bool) -> Bool {
+        (preferExtendedLanguages && languagePackManager.state == .installed)
+            || availableRuntime(usesSpokenCode: usesSpokenCode) != nil
+    }
+
+    /// A session for audio that is already recorded.
+    ///
+    /// Live dictation runs system speech beside the model for instant partial
+    /// text. A file needs only one engine, which halves the work on long audio.
+    func makeFileSession(
+        locale: Locale,
+        context: String?,
+        preferExtendedLanguages: Bool,
+        usesSpokenCode: Bool,
+        systemOnly: Bool
+    ) async throws -> any TranscriptionSession {
+        let detectsLanguage = locale.identifier.lowercased() == "auto"
+        let language = detectsLanguage ? nil : locale.language.languageCode?.identifier
+        if !systemOnly, preferExtendedLanguages, languagePackManager.state == .installed {
+            return ExtendedLanguageTranscriptionSession(runtime: languagePackManager.runtime, language: language)
+        }
+        if !systemOnly, let runtime = availableRuntime(usesSpokenCode: usesSpokenCode) {
+            return QwenTranscriptionSession(runtime: runtime, language: language, context: context)
+        }
+        return try await appleEngine.makeSession(
+            locale: detectsLanguage ? .current : locale,
+            context: context,
+            punctuates: !usesSpokenCode,
+            partialResult: { _ in }
+        )
+    }
+
     func makeSession(
         locale: Locale,
         context: String?,
