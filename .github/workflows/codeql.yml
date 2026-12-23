@@ -21,14 +21,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      # The Metal compiler cannot be found under CodeQL's tracer, so build
-      # everything first. Only AirScribe's own code is then rebuilt and scanned.
+      # Build everything first, so that only AirScribe's own code is rebuilt and scanned.
+      # The Metal compiler cannot be found under CodeQL's tracer. The scan reads Swift
+      # and never runs the app, so both builds leave the shaders out.
       - name: Build dependencies
         working-directory: app
         run: >-
           xcodebuild -project AirScribe.xcodeproj -scheme AirScribe
           -configuration Release -destination 'generic/platform=macOS'
-          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO 'EXCLUDED_SOURCE_FILE_NAMES=*.metal' build
       - uses: github/codeql-action/init@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
         with:
           languages: swift
@@ -40,5 +41,5 @@ jobs:
         run: >-
           xcodebuild -project AirScribe.xcodeproj -scheme AirScribe
           -configuration Release -destination 'generic/platform=macOS'
-          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO 'EXCLUDED_SOURCE_FILE_NAMES=*.metal' build
       - uses: github/codeql-action/analyze@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
