@@ -4,6 +4,8 @@ struct MeetingTranscriptionResult: Sendable {
     let text: String
     let timings: [TranscribedWordTiming]
     let duration: TimeInterval?
+    /// Set when the engine failed, as opposed to the track being silent.
+    var failure: String?
 
     static let empty = MeetingTranscriptionResult(text: "", timings: [], duration: nil)
 }

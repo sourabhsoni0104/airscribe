@@ -1380,7 +1380,7 @@ final class AppModel: ObservableObject {
     }
 
     func showMeetings() {
-        MeetingWindowController.shared.show(model: self)
+        showMainWindow(.meetings)
     }
 
     func finishOnboarding() {

@@ -154,7 +154,7 @@ struct OnboardingView: View {
                     Text("Download the speech model").font(.system(size: 16, weight: .bold, design: .rounded))
                     Text(modelManager.state == .installed
                         ? "Ready. Dictation now works offline."
-                        : "\(modelManager.state.title). You can dictate with Apple’s engine while it finishes.")
+                        : "\(modelManager.state.title.trimmingCharacters(in: CharacterSet(charactersIn: "…"))). You can dictate with Apple’s engine while it finishes.")
                         .font(.system(size: 14)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let progress = modelManager.state.progress { ProgressView(value: progress) }

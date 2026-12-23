@@ -183,7 +183,7 @@ Save a phrase and the text it stands for, then say the phrase. "My meeting link"
 
 Open **Transcribe a file** and drop in a voice note, a lecture, or a video. You get text you can copy, save, or summarize, all on your Mac.
 
-To record a meeting, use the menu bar or open `airscribe://meetings`.
+To record a meeting, open **Meetings** in the main window, use the menu bar, or open `airscribe://meetings`.
 
 ### Dictating literal code
 
@@ -273,7 +273,7 @@ It can also learn from your corrections: fix a misheard name once, in the same f
 
 **Modes and per-app rules.** Five modes, each with instructions you can edit and reset. Map apps to modes so Mail uses Email, Slack uses Chat, and your editor uses Code.
 
-**Meetings.** Records your microphone and your Mac's own audio as two separate labelled tracks, with a live transcript as it goes. You get a timed transcript and a local summary covering overview, decisions, and action items. Long meetings are summarized in pieces and then merged, so nothing gets dropped for being too long. Export as TXT, Markdown, or SRT subtitles. Recording stops on its own after four hours, and won't start if the disk is nearly full. If your Mac's audio can't be captured, it records the microphone only and says so.
+**Meetings.** Records your microphone and your Mac's own audio as two separate labelled tracks, with a live transcript as it goes. You get a timed transcript and a local summary covering overview, decisions, and action items. Long meetings are summarized in pieces and then merged, so nothing gets dropped for being too long. Click any line to hear that moment, rename a meeting by editing its title, and search across everything that was said. If transcription fails, the recording is kept and you can transcribe it again. Export as TXT, Markdown, or SRT subtitles. Recording stops on its own after four hours, and won't start if the disk is nearly full. If your Mac's audio can't be captured, it records the microphone only and says so.
 
 **Context and the assistant.** Off by default. If you turn it on, AirScribe can look at the active app, window title, focused text, clipboard, and text on screen, and use that to spell names correctly. There's a per-app exclusion list. It skips secure fields, and skips anything it can't positively identify as safe. The "Hey AirScribe" assistant answers from your recent dictation and this local context. None of it is ever sent to the cloud, even if cloud polish is on.
 
@@ -461,7 +461,7 @@ newest release is, so that copy has to be present on every release.
 
 **The model download won't start.** Check free space. Installing needs the remaining download plus 1 GB of headroom.
 
-**A meeting captured no Mac audio.** Grant Screen Recording, which macOS requires for system audio. Without it you get a microphone-only recording, and the meeting window says so.
+**A meeting captured no Mac audio.** Grant Screen Recording, which macOS requires for system audio. Without it you get a microphone-only recording, and the Meetings page says so.
 
 **Dictation stopped early after switching headphones.** Changing input device mid-recording changes the sample rate. AirScribe keeps the audio from before the switch instead of corrupting the whole recording. Stop and start again after changing devices.
 

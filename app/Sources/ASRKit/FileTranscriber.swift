@@ -24,6 +24,7 @@ final class FileTranscriber: ObservableObject {
         let text: String
         let seconds: Double
         let engine: String
+        var timings: [TranscribedWordTiming] = []
     }
 
     @Published private(set) var state: State = .idle
@@ -122,7 +123,7 @@ final class FileTranscriber: ObservableObject {
                 let text = try await session.finish().trimmingCharacters(in: .whitespacesAndNewlines)
                 try Task.checkCancellation()
                 guard !text.isEmpty else { throw AirScribeError.emptyTranscription }
-                return Result(text: text, seconds: seconds, engine: session.engineName)
+                return Result(text: text, seconds: seconds, engine: session.engineName, timings: session.wordTimings)
             } catch {
                 await session.cancel()
                 throw error

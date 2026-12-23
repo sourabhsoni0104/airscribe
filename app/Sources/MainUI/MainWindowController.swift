@@ -4,6 +4,7 @@ import SwiftUI
 enum MainPage: String, CaseIterable, Identifiable {
     case home = "Home"
     case history = "History"
+    case meetings = "Meetings"
     case files = "Transcribe a file"
     case snippets = "Snippets"
     case vocabulary = "Vocabulary"
@@ -14,6 +15,7 @@ enum MainPage: String, CaseIterable, Identifiable {
         switch self {
         case .home: "house"
         case .history: "clock"
+        case .meetings: "person.2"
         case .files: "doc.badge.arrow.up"
         case .snippets: "text.insert"
         case .vocabulary: "character.book.closed"
@@ -73,6 +75,7 @@ struct MainView: View {
                 switch navigation.page {
                 case .home: HomeView(model: model, history: model.history, navigation: navigation)
                 case .history: HistoryView(model: model, store: model.history)
+                case .meetings: MeetingsView(model: model)
                 case .files: FileTranscriptionView(model: model, transcriber: model.fileTranscriber)
                 case .snippets: SnippetsView(model: model)
                 case .vocabulary: VocabularyView(model: model)
@@ -96,7 +99,6 @@ struct MainView: View {
                     navigation.page = page
                 }
             }
-            SidebarRow(title: "Meetings", systemImage: "person.2", selected: false) { model.showMeetings() }
             Spacer()
             SidebarRow(title: "Settings", systemImage: "gearshape", selected: false) { openSettings() }
         }

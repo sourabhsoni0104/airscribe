@@ -28,12 +28,18 @@ final class MeetingCoordinator: ObservableObject {
     @Published private(set) var state: MeetingCaptureState = .idle
     @Published private(set) var liveTranscript = ""
     @Published private(set) var elapsedSeconds: Int = 0
-    @Published private(set) var microphoneLevel: Float = 0
     @Published private(set) var systemAudioStatus = "System audio ready"
     @Published private(set) var lastWarning: String?
     @Published private(set) var latestRecord: MeetingRecord?
 
-    let store = MeetingStore()
+    /// The saved meeting being transcribed again, if any.
+    @Published private(set) var retranscribingID: UUID?
+
+    let store: MeetingStore
+    /// Levels live outside this object so that only the waveform redraws.
+    let meter = AudioMeter()
+
+    private static let speechContext = "Meeting transcript. Preserve names, decisions, dates, and action items."
 
     private let speechEngine: ASREngineRouter
     private let permissions: PermissionManager
@@ -64,7 +70,8 @@ final class MeetingCoordinator: ObservableObject {
     /// maximum duration, rounded up.
     static let requiredFreeBytes: Int64 = 4_000_000_000
 
-    init(speechEngine: ASREngineRouter, permissions: PermissionManager) {
+    init(speechEngine: ASREngineRouter, permissions: PermissionManager, store: MeetingStore = MeetingStore()) {
+        self.store = store
         self.speechEngine = speechEngine
         self.permissions = permissions
     }
@@ -92,7 +99,7 @@ final class MeetingCoordinator: ObservableObject {
             let locale = Locale(identifier: localeIdentifier)
             let microphoneSession = try await speechEngine.makeSession(
                 locale: locale,
-                context: "Meeting transcript. Preserve names, decisions, dates, and action items.",
+                context: Self.speechContext,
                 preferExtendedLanguages: preferExtendedLanguages
             ) { [weak self] text in
                 Task { @MainActor in
@@ -102,7 +109,7 @@ final class MeetingCoordinator: ObservableObject {
             }
             let systemSession = try await speechEngine.makeSession(
                 locale: locale,
-                context: "Meeting transcript. Preserve names, decisions, dates, and action items.",
+                context: Self.speechContext,
                 preferExtendedLanguages: preferExtendedLanguages
             ) { [weak self] text in
                 Task { @MainActor in
@@ -127,7 +134,7 @@ final class MeetingCoordinator: ObservableObject {
                 recordingURL: microphoneURL,
                 onBuffer: { microphoneSession.append($0) },
                 onLevel: { [weak self] level in
-                    Task { @MainActor in self?.microphoneLevel = level }
+                    Task { @MainActor in self?.meter.add(level) }
                 }
             )
 
@@ -202,62 +209,21 @@ final class MeetingCoordinator: ObservableObject {
         do {
             async let microphoneResult = finish(microphoneSession)
             async let systemResult = finish(systemSession)
-            var (microphoneCapture, systemCapture) = await (microphoneResult, systemResult)
-            var microphoneText = microphoneCapture.text
-            var systemText = systemCapture.text
-            switch outputLanguageMode {
-            case .original:
-                break
-            case .romanizedHindi:
-                if !microphoneText.isEmpty {
-                    microphoneText = await translator.romanizeHindi(microphoneText)
-                }
-                if !systemText.isEmpty {
-                    systemText = await translator.romanizeHindi(systemText)
-                }
-            case .english:
-                if !microphoneText.isEmpty {
-                    microphoneText = (try? await translator.translateToEnglish(microphoneText)) ?? microphoneText
-                }
-                if !systemText.isEmpty {
-                    systemText = (try? await translator.translateToEnglish(systemText)) ?? systemText
-                }
-            }
+            let (microphoneCapture, systemCapture) = await (microphoneResult, systemResult)
             let duration = elapsedDuration()
-            microphoneCapture = MeetingTranscriptionResult(
-                text: microphoneText,
-                timings: microphoneCapture.timings,
-                duration: microphoneCapture.duration
+            let failure = microphoneCapture.failure ?? systemCapture.failure
+            let segments = await segments(
+                microphone: microphoneCapture, system: systemCapture,
+                duration: duration, outputLanguageMode: outputLanguageMode
             )
-            systemCapture = MeetingTranscriptionResult(
-                text: systemText,
-                timings: systemCapture.timings,
-                duration: systemCapture.duration
-            )
-            let segments = (
-                MeetingSegmenter.segments(
-                    text: systemCapture.text,
-                    speaker: .computer,
-                    timings: systemCapture.timings,
-                    duration: systemCapture.duration ?? duration
-                )
-                + MeetingSegmenter.segments(
-                    text: microphoneCapture.text,
-                    speaker: .you,
-                    timings: microphoneCapture.timings,
-                    duration: microphoneCapture.duration ?? duration
-                )
-            ).sorted {
-                if $0.startTime == $1.startTime { return $0.speaker.rawValue < $1.speaker.rawValue }
-                return $0.startTime < $1.startTime
-            }
-            let transcript = segments
-                .map { "\($0.speaker.rawValue): \($0.text)" }
-                .joined(separator: "\n\n")
+            let transcript = Self.transcript(from: segments)
             // Both tracks silent means nothing was said and nothing played, which
-            // is the only case where there is genuinely nothing worth keeping.
-            guard !transcript.isEmpty else { throw AirScribeError.emptyTranscription }
-            let summary = await summarizer.summarize(transcript)
+            // is the only case where there is genuinely nothing worth keeping. If
+            // the engine failed instead, the recording is kept to try again.
+            guard !transcript.isEmpty || (failure != nil && microphoneURL != nil) else {
+                throw AirScribeError.emptyTranscription
+            }
+            let summary = transcript.isEmpty ? "" : await summarizer.summarize(transcript)
             let record = MeetingRecord(
                 title: defaultTitle(for: startedAt ?? Date()),
                 startedAt: startedAt ?? Date(),
@@ -267,7 +233,8 @@ final class MeetingCoordinator: ObservableObject {
                 summary: summary,
                 segments: segments,
                 microphoneAudioPath: microphoneURL?.path,
-                systemAudioPath: systemURL?.path
+                systemAudioPath: systemURL?.path,
+                failure: transcript.isEmpty ? failure : nil
             )
             try store.add(record)
             latestRecord = record
@@ -282,6 +249,8 @@ final class MeetingCoordinator: ObservableObject {
             state = .complete
             if let audioRecordingError {
                 lastWarning = errorMessage(audioRecordingError, cleanupFailures: cleanupFailures)
+            } else if failure != nil, !transcript.isEmpty {
+                lastWarning = "Part of this meeting could not be transcribed. Its recording is saved, so you can transcribe it again."
             }
         } catch {
             cleanupFailures.append(contentsOf: removeUnfinishedFiles())
@@ -346,9 +315,100 @@ final class MeetingCoordinator: ObservableObject {
             return MeetingTranscriptionResult(
                 text: "",
                 timings: session.wordTimings,
-                duration: session.capturedAudioDuration
+                duration: session.capturedAudioDuration,
+                failure: Self.isSilence(error) ? nil : error.localizedDescription
             )
         }
+    }
+
+    static func isSilence(_ error: Error) -> Bool {
+        if case AirScribeError.emptyTranscription = error { return true }
+        return false
+    }
+
+    /// Runs a saved meeting's recordings through the current model again.
+    func transcribeAgain(
+        _ record: MeetingRecord,
+        localeIdentifier: String,
+        preferExtendedLanguages: Bool,
+        outputLanguageMode: OutputLanguageMode
+    ) async {
+        guard retranscribingID == nil, state != .recording, state != .processing else { return }
+        retranscribingID = record.id
+        lastWarning = nil
+        defer { retranscribingID = nil }
+        let transcriber = FileTranscriber(engine: speechEngine)
+        func track(_ path: String?) async -> MeetingTranscriptionResult {
+            guard let path, FileManager.default.fileExists(atPath: path) else { return .empty }
+            do {
+                let result = try await transcriber.transcribe(
+                    URL(filePath: path),
+                    localeIdentifier: localeIdentifier,
+                    preferExtendedLanguages: preferExtendedLanguages,
+                    context: Self.speechContext,
+                    usesSpokenCode: false
+                )
+                return MeetingTranscriptionResult(text: result.text, timings: result.timings, duration: result.seconds)
+            } catch {
+                return MeetingTranscriptionResult(
+                    text: "", timings: [], duration: nil,
+                    failure: Self.isSilence(error) ? nil : error.localizedDescription
+                )
+            }
+        }
+        let microphone = await track(record.microphoneAudioPath)
+        let system = await track(record.systemAudioPath)
+        let segments = await segments(
+            microphone: microphone, system: system,
+            duration: record.duration, outputLanguageMode: outputLanguageMode
+        )
+        guard !segments.isEmpty else {
+            lastWarning = microphone.failure ?? system.failure ?? AirScribeError.emptyTranscription.localizedDescription
+            return
+        }
+        // The title may have been edited while this ran.
+        guard var updated = store.records.first(where: { $0.id == record.id }) else { return }
+        updated.segments = segments
+        updated.transcript = Self.transcript(from: segments)
+        updated.summary = await summarizer.summarize(updated.transcript)
+        updated.title = store.records.first { $0.id == record.id }?.title ?? updated.title
+        updated.failure = nil
+        try? store.update(updated)
+        if latestRecord?.id == updated.id { latestRecord = updated }
+    }
+
+    private func segments(
+        microphone: MeetingTranscriptionResult,
+        system: MeetingTranscriptionResult,
+        duration: TimeInterval,
+        outputLanguageMode: OutputLanguageMode
+    ) async -> [MeetingTranscriptSegment] {
+        var all: [MeetingTranscriptSegment] = []
+        for (track, speaker) in [(system, MeetingSpeaker.computer), (microphone, .you)] {
+            all += MeetingSegmenter.segments(
+                text: await converted(track.text, to: outputLanguageMode),
+                speaker: speaker,
+                timings: track.timings,
+                duration: track.duration ?? duration
+            )
+        }
+        return all.sorted {
+            if $0.startTime == $1.startTime { return $0.speaker.rawValue < $1.speaker.rawValue }
+            return $0.startTime < $1.startTime
+        }
+    }
+
+    private func converted(_ text: String, to mode: OutputLanguageMode) async -> String {
+        guard !text.isEmpty else { return text }
+        switch mode {
+        case .original: return text
+        case .romanizedHindi: return await translator.romanizeHindi(text)
+        case .english: return (try? await translator.translateToEnglish(text)) ?? text
+        }
+    }
+
+    private static func transcript(from segments: [MeetingTranscriptSegment]) -> String {
+        segments.map { "\($0.speaker.rawValue): \($0.text)" }.joined(separator: "\n\n")
     }
 
     private func refreshLiveTranscript() {
@@ -371,7 +431,7 @@ final class MeetingCoordinator: ObservableObject {
         microphonePartial = ""
         systemPartial = ""
         elapsedSeconds = 0
-        microphoneLevel = 0
+        meter.reset()
         latestRecord = nil
         systemAudioStatus = "System audio ready"
         lastWarning = nil

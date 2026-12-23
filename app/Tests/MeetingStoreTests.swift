@@ -111,3 +111,58 @@ final class MeetingStoreTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class MeetingRecoveryTests: XCTestCase {
+    private func makeStore() -> (MeetingStore, URL) {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "AirScribeMeetingTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        return (MeetingStore(applicationSupportRoot: root), root)
+    }
+
+    private func record(_ title: String, transcript: String, failure: String? = nil) -> MeetingRecord {
+        MeetingRecord(
+            title: title, startedAt: .now, duration: 60, localeIdentifier: "en-US", transcript: transcript,
+            summary: "", segments: [], microphoneAudioPath: nil, systemAudioPath: nil, failure: failure
+        )
+    }
+
+    func testSearchNeedsEveryWordAndIgnoresAccents() throws {
+        let (store, root) = makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try store.add(record("Packaging", transcript: "The café samples arrive Friday"))
+        try store.add(record("Hiring", transcript: "Interviews on Friday"))
+        XCTAssertEqual(store.search("friday").count, 2)
+        XCTAssertEqual(store.search("cafe friday").map(\.title), ["Packaging"])
+        XCTAssertEqual(store.search("  ").count, 2)
+        XCTAssertTrue(store.search("friday invoice").isEmpty)
+    }
+
+    func testFailedMeetingSurvivesRelaunchAndCanBeCompleted() throws {
+        let (store, root) = makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try store.add(record("Call", transcript: "", failure: "Engine unavailable"))
+        let reopened = MeetingStore(applicationSupportRoot: root)
+        var saved = try XCTUnwrap(reopened.records.first)
+        XCTAssertEqual(saved.failure, "Engine unavailable")
+        saved.failure = nil
+        saved.transcript = "You: Hello"
+        try reopened.update(saved)
+        XCTAssertNil(MeetingStore(applicationSupportRoot: root).records.first?.failure)
+    }
+
+    func testMeetingsSavedByOlderVersionsStillLoad() throws {
+        let (store, root) = makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try store.add(record("Old", transcript: "You: Hi"))
+        let url = root.appending(path: "meetings.json")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(text.contains("failure"), "an absent failure must not be written")
+        XCTAssertEqual(MeetingStore(applicationSupportRoot: root).records.count, 1)
+    }
+
+    func testOnlySilenceCountsAsNothingToKeep() {
+        XCTAssertTrue(MeetingCoordinator.isSilence(AirScribeError.emptyTranscription))
+        XCTAssertFalse(MeetingCoordinator.isSilence(CocoaError(.fileReadUnknown)))
+    }
+}

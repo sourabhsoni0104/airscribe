@@ -35,11 +35,13 @@ struct MeetingRecord: Identifiable, Codable, Sendable {
     let startedAt: Date
     let duration: TimeInterval
     let localeIdentifier: String
-    let transcript: String
-    let summary: String
-    let segments: [MeetingTranscriptSegment]
+    var transcript: String
+    var summary: String
+    var segments: [MeetingTranscriptSegment]
     let microphoneAudioPath: String?
     let systemAudioPath: String?
+    /// Why there is no transcript yet. The recording is kept so it can be tried again.
+    var failure: String?
 
     init(
         id: UUID = UUID(),
@@ -51,7 +53,8 @@ struct MeetingRecord: Identifiable, Codable, Sendable {
         summary: String,
         segments: [MeetingTranscriptSegment],
         microphoneAudioPath: String?,
-        systemAudioPath: String?
+        systemAudioPath: String?,
+        failure: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -63,6 +66,7 @@ struct MeetingRecord: Identifiable, Codable, Sendable {
         self.segments = segments
         self.microphoneAudioPath = microphoneAudioPath
         self.systemAudioPath = systemAudioPath
+        self.failure = failure
     }
 }
 
@@ -120,6 +124,32 @@ final class MeetingStore: ObservableObject {
             records = previousRecords
             lastError = "The meeting could not be saved: \(error.localizedDescription)"
             throw error
+        }
+    }
+
+    /// Replaces a saved meeting, for example after it is transcribed again.
+    func update(_ record: MeetingRecord) throws {
+        guard let index = records.firstIndex(where: { $0.id == record.id }) else { return }
+        let previous = records[index]
+        records[index] = record
+        do {
+            try save()
+            lastError = nil
+        } catch {
+            records[index] = previous
+            lastError = "The meeting could not be saved: \(error.localizedDescription)"
+            throw error
+        }
+    }
+
+    /// Meetings whose title, summary or words contain every word of `query`.
+    func search(_ query: String) -> [MeetingRecord] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return records }
+        return records.filter { record in
+            words.allSatisfy { word in
+                [record.title, record.summary, record.transcript].contains { $0.localizedStandardContains(word) }
+            }
         }
     }
 
