@@ -21,13 +21,25 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: github/codeql-action/init@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+      # Build everything first, so that only AirScribe's own code is rebuilt and scanned.
+      # The Metal compiler cannot be found under CodeQL's tracer. The scan reads Swift
+      # and never runs the app, so both builds leave the shaders out.
+      - name: Build dependencies
+        working-directory: app
+        run: >-
+          xcodebuild -project AirScribe.xcodeproj -scheme AirScribe
+          -configuration Release -destination 'generic/platform=macOS'
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO 'EXCLUDED_SOURCE_FILE_NAMES=*.metal' build
+      - uses: github/codeql-action/init@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
         with:
           languages: swift
+      - name: Mark the app's sources as changed
+        run: find app/Sources -name '*.swift' -exec touch {} +
+      # Under the tracer xcodebuild finds no concrete arm64 Mac, so build for any Mac.
       - name: Build for analysis
         working-directory: app
         run: >-
           xcodebuild -project AirScribe.xcodeproj -scheme AirScribe
-          -configuration Release -destination 'platform=macOS,arch=arm64'
-          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
-      - uses: github/codeql-action/analyze@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+          -configuration Release -destination 'generic/platform=macOS'
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO 'EXCLUDED_SOURCE_FILE_NAMES=*.metal' build
+      - uses: github/codeql-action/analyze@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
